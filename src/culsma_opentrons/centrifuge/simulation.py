@@ -84,11 +84,13 @@ class CentrifugeSimulationBackend:
             return CycleObservation(
                 settings.duration_seconds, self._state.virtual_time_seconds,
                 self._state.modeled_temperature_celsius, self._state.revision,
+                brake_applied=self._state.last_brake_applied,
             )
 
     def _complete_cycle(self):
         cycle = self._state.active_cycle
         self._update(
             active_cycle=None,
+            last_brake_applied=not cycle.requires_coast,
             virtual_time_seconds=self._state.virtual_time_seconds + cycle.duration_seconds,
         )

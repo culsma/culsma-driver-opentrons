@@ -139,8 +139,11 @@ class CentrifugeIntent:
     drive_unit: DriveUnit
     duration_seconds: float
     temperature_celsius: float | None = None
+    requires_coast: bool = False
 
     def __post_init__(self):
+        if type(self.requires_coast) is not bool:
+            raise ValueError("Coasting requirement must be boolean")
         if not isinstance(self.step_id, str) or not self.step_id.strip():
             raise ValueError("A step identity is required")
         if (
@@ -180,6 +183,7 @@ class CycleSettings:
     drive_unit: DriveUnit
     duration_seconds: float
     temperature_celsius: float | None
+    requires_coast: bool = False
 
 
 @dataclass(frozen=True)
@@ -191,6 +195,7 @@ class CentrifugeState:
     active_cycle: CycleSettings | None = None
     uncertain: bool = False
     virtual_time_seconds: float = 0
+    last_brake_applied: bool | None = None
     modeled_temperature_celsius: float | None = None
 
     def require_idle(self):
@@ -225,3 +230,4 @@ class CycleObservation:
     virtual_time_seconds: float
     modeled_temperature_celsius: float | None
     rotor_revision: int
+    brake_applied: bool | None = None

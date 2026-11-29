@@ -59,7 +59,7 @@ class CentrifugeInteractor:
             raise DriverValidationError("DRV_OT_CENTRIFUGE_BINDING", "The counterweight must be an inert load")
         settings = CycleSettings(
             labware, profile.convert_drive(intent.drive_value, intent.drive_unit),
-            profile.drive_unit, intent.duration_seconds, intent.temperature_celsius,
+            profile.drive_unit, intent.duration_seconds, intent.temperature_celsius, intent.requires_coast,
         )
         state.validate_cycle(settings, profile)
         prepared = PreparedCentrifuge(
@@ -69,13 +69,16 @@ class CentrifugeInteractor:
         return prepared
 
     def describe(self, prepared):
+        settings = asdict(prepared.settings)
+        if not prepared.settings.requires_coast:
+            del settings["requires_coast"]
         return {
             "operation_kind": "centrifuge",
             "module_id": prepared.module_id,
             "resource_requirements": {},
             "request": asdict(prepared.intent),
             "bindings": [asdict(binding) for binding in prepared.bindings],
-            "cycle_settings": asdict(prepared.settings),
+            "cycle_settings": settings,
             "rotor_revision": prepared.rotor_revision,
         }
 

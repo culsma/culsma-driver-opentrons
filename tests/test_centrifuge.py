@@ -163,3 +163,16 @@ def test_failure_after_start_blocks_new_actions(profile, request_and_bindings, m
         driver.prepare(intent, bindings)
     with pytest.raises(DriverValidationError, match="known state"):
         backend.open_lid()
+
+
+def test_reference_rotor_coasts_only_when_requested(profile, request_and_bindings):
+    backend, driver = loaded_rotor(profile)
+    intent, bindings = request_and_bindings
+    for coast in (True, False):
+        prepared = driver.prepare(replace(intent, requires_coast=coast), bindings)
+        assert prepared.settings.requires_coast is coast
+        reply = driver.execute(prepared)
+        expected_brake = not coast
+        assert reply.payload["brake_applied"] is expected_brake
+        assert backend.read_state().last_brake_applied is expected_brake
+        assert reply.payload["rotor_stopped"]

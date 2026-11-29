@@ -34,6 +34,7 @@ class ReferenceCentrifugeConfiguration:
             "labware": sorted(self.sample_masses_grams),
             "instrument_kind": "centrifuge",
             "drive_ranges": ranges,
+            "supports_coast": True,
             "maximum_hold_seconds": profile.max_duration_seconds,
         }
         if profile.temperature_range_celsius is not None:
