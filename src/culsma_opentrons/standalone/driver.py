@@ -23,6 +23,7 @@ class StandaloneDriver:
         self.positions = MotionConfigurationInteractor().initial_locations(config)
         self.tips_required = 0
         self.prepared = {}
+        self.processing_plans = {}
         self.receipts = []
         self.state.artifacts['device_execution'] = {'mode': 'preflight' if preflight else 'simulation',
             'configuration_revision': config.fingerprint(), 'receipts': self.receipts}
@@ -92,6 +93,8 @@ class StandaloneDriver:
             tips = len(commands)
             if self.tips_required + tips > sum(len(r.wells()) for r in backend.pipette.tip_racks):
                 raise DriverValidationError('DRV_OT_TIPS_INSUFFICIENT', 'The complete program exceeds configured tip capacity')
+        if operation.kind == 'processing':
+            self.processing_plans[step.step_id] = self.session.processing_pool.plan(operation.request, operation.bindings, positions)
         if operation.kind == 'centrifuge':
             if len(labwares) != 1:
                 raise DriverValidationError('DRV_OT_CENTRIFUGE_BINDING', 'One sample plate is required')
@@ -140,6 +143,11 @@ class StandaloneDriver:
             payload['environment'] = self.environment.execute(step.step_id, operation.environment,
                 {addresses[t].labware for t in operation.targets}, self.positions, operation.targets,
                 transfer=operation.kind in {'mix', 'transfer'})
+        if operation.kind == 'processing':
+            ok, receipts = self.session.processing_pool.execute(operation.request, operation.bindings, self.processing_plans[step.step_id])
+            self.positions = self.session.motion.positions() if self.session.motion else self.positions
+            return DriverResult(ok, 'DRV_OT_SIMULATED' if ok else 'DRV_OT_PROCESSING_FAILED',
+                {**payload, 'outcome': 'completed' if ok else 'unknown', 'round_receipts': receipts, 'error_severity': 'fatal'})
         if operation.kind == 'transfer':
             if operation.producer_step_id:
                 prepared = self.session.prepare_centrifuge_supernatant(operation.request, operation.bindings, operation.producer_step_id)

@@ -40,6 +40,10 @@ class SimulatorSession:
         from .interactors import MultichannelTransferInteractor, MultichannelBatchInteractor
         self.groups = MultichannelTransferInteractor(backend, bindings, self.normalizer)
         self.batches = MultichannelBatchInteractor(self.groups)
+        from .modules.parallel import ParallelProcessingInteractor
+        from .modules.pooling import ProcessingPoolInteractor
+        self.processing_wave = ParallelProcessingInteractor(self)
+        self.processing_pool = ProcessingPoolInteractor(self)
 
     @property
     def supports_collective_execution(self):

@@ -142,6 +142,7 @@ class ModuleConfigurationInteractor:
                 result[operation][module]["labware"] = list(dock["labware"])
                 if operation in {"thermal_hold", "orbital_shake"}:
                     result[operation][module].update(plates_per_round=1, round_exchange="os_dock")
+                    result[operation][module]['parallel_processing'] = True
         for name, spec in modules.items():
             if spec["model"] == self.magnetic_block:
                 result["magnetic_separation"][name]["release_destination"] = spec["release_destination"]

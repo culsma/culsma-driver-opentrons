@@ -9,6 +9,10 @@ from ..operations import ResolvedContainerRef, TransferIntent, TransferAliquot
 from ..centrifuge.models import CentrifugeIntent, DriveUnit
 from ..environment import EnvironmentRequest
 from ..mixing import PipetteMixRequest
+from ..modules.models import TemperatureHoldIntent, OrbitalShakeIntent, TemperatureTargetVolume
+from culsma.runtime.values import RuntimeValueResolver
+from culsma.domains.agitation import AgitationMode, ShakeMotion
+from culsma.pipeline.external_boundary import DEFAULT_EXTERNAL_PARAMETER_NORMALIZER
 
 
 @dataclass(frozen=True)
@@ -86,6 +90,37 @@ class ProgramOperationMapper:
             raise DriverValidationError('DRV_OT_BINDING_MISSING', 'Unresolved container reference')
         return identity
 
+    def targets(self, expressions):
+        identities = []
+        for expression in expressions:
+            group = RuntimeValueResolver().resolve_runtime_ref_group(self.material, expression)
+            identities.extend([x['resolved_sample'] for x in group] if group is not None else [self.resolve(expression)])
+        if not identities or len(set(identities)) != len(identities):
+            raise DriverValidationError('DRV_OT_MODULE_SCOPE', 'Distinct resolved processing targets required')
+        return tuple(identities)
+
+    def agitation(self, step, bindings):
+        args = DEFAULT_EXTERNAL_PARAMETER_NORMALIZER.normalize_runtime_arguments('agit', step.args)
+        if (set(args) - {'sample', 'mode', 'motion', 'rate', 'duration'}
+                or args.get('mode') is not AgitationMode.SHAKE
+                or args.get('motion', ShakeMotion.ORBITAL) is not ShakeMotion.ORBITAL):
+            raise DriverValidationError('DRV_OT_MODULE_REQUEST', 'Only orbital shaking is mapped to native shakers')
+        targets = self.targets([args['sample']])
+        rpm = quantity(args.get('rate'), {'rpm': 1})
+        if int(rpm) != rpm:
+            raise DriverValidationError('DRV_OT_MODULE_RATE', 'Integral RPM required')
+        duration = quantity(args.get('duration'), {'s': 1, 'min': 60, 'h': 3600})
+        env = (step.gate or {}).get('env', {})
+        if set(env) - {'thermal', 'duration'}:
+            raise DriverValidationError('DRV_OT_ENVIRONMENT_UNSUPPORTED', 'Native shaker does not implement these conditions')
+        if env and set(self.targets((step.gate or {}).get('env_targets', []))) != set(targets):
+            raise DriverValidationError('DRV_OT_ENVIRONMENT_TARGETS', 'Environment and shaker targets must match')
+        if 'duration' in env and quantity(env['duration'], {'s': 1, 'min': 60, 'h': 3600}) != duration:
+            raise DriverValidationError('DRV_OT_MODULE_REQUEST', 'Conflicting hold durations')
+        request = OrbitalShakeIntent(step.step_id, tuple(ResolvedContainerRef(t) for t in targets), int(rpm), duration,
+                                    quantity(env['thermal'], {'C': 1}) if 'thermal' in env else None)
+        return MappedOperation('processing', request, bindings, targets=targets)
+
     def map(self, step):
         method_requirements(step)
         result = self.compute.apply_step(step, self.material)
@@ -101,11 +136,18 @@ class ProgramOperationMapper:
                 raise DriverValidationError('DRV_OT_ARGS_UNSUPPORTED', 'Unconsumed mutation arguments')
             return self.mutation(step, result.delta, bindings)
         if step.op == 'env_hold':
-            targets = tuple(self.resolve(t) for t in (step.gate or {}).get('env_targets', []))
+            targets = self.targets((step.gate or {}).get('env_targets', []))
             request = environment_request(step, hold=True)
             if step.args or not targets or request is None or request.duration_seconds <= 0:
                 raise DriverValidationError('DRV_OT_HOLD_UNSUPPORTED', 'A timed environment hold with targets is required')
+            if request.co2_percent is None and any(m['model'] in {'heaterShakerModuleV1', 'temperature module gen2'} for m in self.config.modules.values()):
+                intent = TemperatureHoldIntent(step.step_id, tuple(ResolvedContainerRef(t) for t in targets),
+                    request.temperature_celsius, request.duration_seconds,
+                    tuple(TemperatureTargetVolume(ResolvedContainerRef(t), self.material['containers'][t].get('volume_uL')) for t in targets))
+                return MappedOperation('processing', intent, bindings, targets=targets)
             return MappedOperation('hold', bindings=bindings, environment=request, targets=targets)
+        if step.op == 'agit':
+            return self.agitation(step, bindings)
         if step.op == 'sep':
             program = arg_call(step.args.get('program'))
             env = (step.gate or {}).get('env', {})

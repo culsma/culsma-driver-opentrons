@@ -18,7 +18,7 @@ class StandaloneProgramExecutor:
         steps = [s for p in plan.plans for s in PlanStepTree.leaves(p.steps)]
         if set(config.bindings) != {s.step_id for s in steps if s.op == 'AllocContainer'}:
             raise ValueError('Deck bindings must exactly match plan allocation IDs')
-        executable = {s.step_id for s in steps if s.op in {'Mutation', 'sep', 'env_hold'}}
+        executable = {s.step_id for s in steps if s.op in {'Mutation', 'sep', 'env_hold', 'agit'}}
         if set(config.labware_moves) - executable:
             raise ValueError('Movement routes must name device operation step IDs')
 

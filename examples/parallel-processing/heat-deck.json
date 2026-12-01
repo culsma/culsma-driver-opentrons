@@ -1,0 +1,48 @@
+{
+  "robot_type": "Flex",
+  "api_level": "2.20",
+  "pipette": "flex_1channel_1000",
+  "mount": "left",
+  "tiprack": {
+    "load_name": "opentrons_flex_96_tiprack_1000ul",
+    "slot": "D3"
+  },
+  "labware": {
+    "p0": {
+      "load_name": "nest_96_wellplate_200ul_flat",
+      "slot": "D1"
+    },
+    "p1": {
+      "load_name": "nest_96_wellplate_200ul_flat",
+      "slot": "D2"
+    },
+    "p2": {
+      "load_name": "nest_96_wellplate_200ul_flat",
+      "slot": "C2"
+    }
+  },
+  "bindings": {
+    "entry.s0::alloc": {
+      "labware": "p0",
+      "well": "A1"
+    },
+    "entry.s1::alloc": {
+      "labware": "p1",
+      "well": "A1"
+    },
+    "entry.s2::alloc": {
+      "labware": "p2",
+      "well": "A1"
+    }
+  },
+  "modules": {
+    "m0": {
+      "model": "temperature module gen2",
+      "slot": "C1"
+    },
+    "m1": {
+      "model": "temperature module gen2",
+      "slot": "B1"
+    }
+  }
+}

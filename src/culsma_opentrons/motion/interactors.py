@@ -66,7 +66,7 @@ class MotionConfigurationInteractor:
         docks = self.docks(config.modules, config.labware, config.reference_devices)
         auto_exchange = config.robot_type == "Flex" and any(
             spec["model"] in {"temperature module gen2", "heaterShakerModuleV1"}
-            and len(docks.get(f"module:{name}", {}).get("labware", ())) > 1
+            and len(docks.get(f"module:{name}", {}).get("labware", ())) > 0
             for name, spec in config.modules.items())
         if not config.labware_moves and not auto_exchange:
             return {}

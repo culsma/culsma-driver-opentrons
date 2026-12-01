@@ -1,0 +1,5 @@
+let a0=well(capacity=200uL,load=[content(kind=chemical,type=solvent,code="WATER"):100uL]);
+let a1=well(capacity=200uL,load=[content(kind=chemical,type=solvent,code="WATER"):100uL]);
+let a2=well(capacity=200uL,load=[content(kind=chemical,type=solvent,code="WATER"):100uL]);
+let samples=group([a0,a1,a2]);
+with env(thermal=37C,duration=15s) { hold(sample=samples); }

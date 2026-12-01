@@ -20,3 +20,18 @@ python -m pytest -q
 For the paper, the [benchmark README](https://github.com/culsma/culsma/blob/main/benchmarks/automation/README.md) gives the program, deck configuration, dependency installation instructions, a shared reproduction command and checks on the resulting records. The [examples](examples/) provide smaller inputs and workstation configurations. The [standalone tests](tests/standalone/) exercise driver registration, device requests, capability checks and execution feedback.
 
 Distributed under the [Apache License 2.0](LICENSE).
+
+## Multiple processing modules (development branch)
+
+[Standalone CLI examples](examples/parallel-processing/) demonstrate three plates
+on two configured modules, with automatic loading, concurrent treatment and
+capacity-based subsequent waves. Native Heater-Shaker orbital shaking, heated
+shaking and thermal holds, and Temperature Module holds share one processing
+implementation between CLI and OS. Independent CULS steps remain ordered.
+This does not add concurrent reference centrifuges or reference incubators.
+
+The installed API remains 2.20. Every wave waits for readiness, holds once and
+stops all treatment before unloading. Command latency, ramp times and physical
+performance are not established by simulation. Failed waves retain uncertain
+results and do not dispatch the next wave. Development tests and CLI evidence do
+not mean this branch has been released or installed remotely.
