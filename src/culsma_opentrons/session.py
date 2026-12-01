@@ -74,7 +74,7 @@ class SimulatorSession:
 
     def motion_capabilities(self):
         from .motion.interactors import MotionConfigurationInteractor
-        return MotionConfigurationInteractor().capabilities(self.bindings.config)
+        return MotionConfigurationInteractor().capabilities(self.bindings.config) if self.motion is not None else {}
 
     def prepare_labware_move(self, intent):
         self.check_ready()

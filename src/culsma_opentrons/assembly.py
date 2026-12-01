@@ -32,9 +32,9 @@ def build_driver(bindings):
 class SimulatorSessionAssembler:
     def build(self, state, config, motion_path=None, legacy_motion_path=None):
         from .motion.repository import MotionStateRepository
-        from .motion.interactors import LabwareMotionInteractor, MotionStateAdoptionInteractor
+        from .motion.interactors import LabwareMotionInteractor, MotionStateAdoptionInteractor, MotionConfigurationInteractor
         motion = None
-        if config.labware_moves:
+        if config.labware_moves or (motion_path is not None and MotionConfigurationInteractor().capabilities(config)):
             if motion_path is None:
                 raise ValueError("MOTION_STATE_PATH_REQUIRED")
             repository = MotionStateRepository(motion_path)
