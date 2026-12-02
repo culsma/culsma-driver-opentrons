@@ -146,7 +146,18 @@ def test_real_cli_plugin_in_process_without_os(tmp_path):
     req=request(tmp_path,3)
     output=tmp_path/'result.json'
     command=[sys.executable,'-c',
-        "import importlib.util,runpy; assert importlib.util.find_spec('culsma_os') is None; runpy.run_module('culsma',run_name='__main__')",
+        '''import importlib.abc
+import runpy
+import sys
+
+class RejectOSDependency(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "culsma_os" or fullname.startswith("culsma_os."):
+            raise AssertionError("Standalone CLI imported Culsma OS")
+
+sys.meta_path.insert(0, RejectOSDependency())
+runpy.run_module("culsma", run_name="__main__")
+''',
         'run',str(req.input_paths[0]),'--driver','opentrons-simulator','--driver-config',str(req.config_path),
         '--artifacts-dir',str(req.artifacts_dir),'--output',str(output)]
     env={**os.environ,'PYTHONPATH':str(root/'src')}

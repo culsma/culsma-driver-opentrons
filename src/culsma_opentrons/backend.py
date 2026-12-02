@@ -22,6 +22,8 @@ class OfficialSimulatorBackend:
         return OpentronsFaultMappingInteractor().exception_identity(error)
 
     def __init__(self, config: DeckConfiguration, restored_locations=None):
+        from .progress import OpentronsRunProgress
+        self.progress = OpentronsRunProgress()
         self.config = config
         restored_locations = restored_locations or {}
         self.action_results: list[TransferActionObservation] = []
@@ -140,7 +142,7 @@ class OfficialSimulatorBackend:
                     self.action_results[action_index] = replace(
                         self.action_results[action_index], status="completion_unknown"
                     )
-                    function(*args)
+                    self.progress.execute_action(self.action_results[action_index].action, function, *args)
                     self.action_results[action_index] = replace(
                         self.action_results[action_index], status="returned"
                     )

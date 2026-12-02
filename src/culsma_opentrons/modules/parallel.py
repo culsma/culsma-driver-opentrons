@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from uuid import uuid4
 
 from ..models import DriverValidationError, TransferFeedback
+from ..progress import observed_operation
 from .models import OrbitalShakeIntent, TemperatureHoldIntent
 
 
@@ -96,6 +97,7 @@ class ParallelProcessingInteractor:
                 events.append({'module_id': member.module_id, 'phase': method, 'status': 'unknown', 'error': str(error)})
         return failures
 
+    @observed_operation('processing_wave', session_owner=True)
     def execute(self, prepared):
         session, backend = self.session, self.session.backend
         session.check_ready()

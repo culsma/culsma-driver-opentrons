@@ -12,6 +12,7 @@ from .models import (
     WellAddress,
 )
 from .receipt import OpentronsReceiptNormalizer
+from .progress import observed_operation, OpentronsRunProgress
 
 
 class SimulatorSession:
@@ -22,6 +23,7 @@ class SimulatorSession:
 
     def __init__(self, backend, bindings, driver, normalizer=None, thermal=None, motion=None):
         self.backend = backend
+        self.progress = getattr(backend, 'progress', None) or OpentronsRunProgress()
         self.motion = motion
         self.centrifuges = motion.reference_docks.drivers if motion is not None else {}
         self._completed_centrifuge_steps = {}
@@ -48,6 +50,9 @@ class SimulatorSession:
     @property
     def supports_collective_execution(self):
         return self.backend.pipette.channels == 8
+
+    def observe_progress(self, callback):
+        return self.progress.observe(callback)
 
     def describe_session(self):
         config = self.bindings.config
@@ -89,6 +94,7 @@ class SimulatorSession:
     def describe_labware_move(self, prepared):
         return self.motion.describe(prepared)
 
+    @observed_operation('labware_move')
     def execute_labware_move(self, prepared):
         self.check_ready()
         return self.motion.execute(prepared)
@@ -142,6 +148,7 @@ class SimulatorSession:
     def describe_centrifuge(self, prepared):
         return self.centrifuges[prepared.module_id].describe(prepared)
 
+    @observed_operation('centrifuge')
     def execute_centrifuge(self, prepared):
         self.check_ready()
         self.motion.consume_processing(prepared)
@@ -267,10 +274,12 @@ class SimulatorSession:
     def wave_plans(self, prepared):
         return prepared.waves
 
+    @observed_operation('transfer', prepared_index=1)
     def execute_group_wave(self, prepared, wave):
         self.check_ready()
         return self.batches.execute_wave(prepared, wave)
 
+    @observed_operation('transfer')
     def execute_group(self, prepared):
         self.check_ready()
         return self.groups.execute(prepared)
@@ -287,6 +296,7 @@ class SimulatorSession:
                if self.backend.module_access.describe(prepared.operation) else {}),
         }
 
+    @observed_operation('transfer')
     def execute_transfer(self, prepared):
         self.check_ready()
         if self.motion is not None:
@@ -340,6 +350,7 @@ class SimulatorSession:
     def describe_temperature_hold(self,prepared):
         return self.thermal.describe(prepared)
 
+    @observed_operation('thermal_hold')
     def execute_temperature_hold(self,prepared):
         self.check_ready()
         if self.motion is not None:
@@ -356,6 +367,7 @@ class SimulatorSession:
     def describe_orbital_shake(self, prepared):
         return self.agitation.describe(prepared)
 
+    @observed_operation('orbital_shake')
     def execute_orbital_shake(self, prepared):
         self.check_ready()
         if self.motion is not None:
@@ -374,6 +386,7 @@ class SimulatorSession:
     def describe_magnetic_operation(self, prepared):
         return self.magnetic.describe(prepared)
 
+    @observed_operation('magnetic_separation')
     def execute_magnetic_operation(self, prepared):
         from .modules.models import MagneticReleaseIntent
         self.check_ready()
