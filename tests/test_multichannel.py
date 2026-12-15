@@ -63,36 +63,54 @@ class TestMultichannel:
         finally:
             session.close()
 
-    @pytest.mark.parametrize("case", ["missing", "reverse", "horizontal", "duplicate"])
-    def test_invalid_column_rejected_before_actions(self, tmp_path, case):
+    @pytest.mark.parametrize("case", ["partial", "reverse", "horizontal", "pool", "unequal", "tube", "split", "multi-aliquot"])
+    def test_geometry_and_volume_select_active_nozzles(self, tmp_path, case):
         fixture = MultichannelFixture()
         raw = fixture.raw()
         if case == "horizontal":
-            for i in range(8): raw["bindings"][f"t{i}"]["well"] = f"A{i+1}"
+            for i in range(8):
+                raw["bindings"][f"t{i}"]["well"] = f"A{i + 1}"
+        if case == "tube":
+            raw["labware"]["source"]["load_name"] = "opentrons_24_tuberack_eppendorf_2ml_safelock_snapcap"
+        if case == "split":
+            raw["transfer_policy"] = {"stroke_mode": "balanced_split"}
         session, bindings, intents = fixture.build(tmp_path, raw=raw)
         try:
-            if case == "missing": intents = intents[:-1]
-            if case == "reverse": intents = tuple(reversed(intents))
-            if case == "duplicate": intents = intents[:-1] + intents[:1]
-            with pytest.raises(DriverValidationError): session.prepare_group("g", intents, bindings)
-            assert not session.backend.protocol.commands() and session.backend.available_tips() == 96
+            if case == "partial":
+                intents = intents[2:6]
+            elif case == "reverse":
+                intents = intents[::-1]
+            elif case == "unequal":
+                intents = (replace(intents[0], aliquots=(replace(intents[0].aliquots[0], volume_uL=10),)), *intents[1:])
+            elif case == "pool":
+                intents = tuple(replace(r, target=intents[0].target) for r in intents)
+            elif case == "split":
+                intents = tuple(replace(r, aliquots=(replace(r.aliquots[0], volume_uL=35),)) for r in intents)
+            elif case == "multi-aliquot":
+                intents = (replace(intents[0], aliquots=intents[0].aliquots * 2),)
+            prepared = session.prepare_group("geometry", intents, bindings)
+            waves = getattr(prepared, "waves", (prepared,))
+            feedback = [(session.execute_group_wave(prepared, w) if hasattr(prepared, "waves")
+                         else session.execute_group(w)) for w in waves]
+            assert all(f.outcome == "completed" for f in feedback), [f.payload for f in feedback]
+            widths = [w.operation.active_channels for w in waves]
+            expected = {"partial": [4], "reverse": [8], "horizontal": [1]*8, "pool": [1]*8,
+                        "unequal": [1,7], "tube": [1]*8, "split": [8], "multi-aliquot": [1]}
+            assert widths == expected[case]
+            assert sum(f.consumed_resources["tips"] for f in feedback) == 96 - session.backend.available_tips()
+            if case == "partial":
+                assert waves[0].operation.commands[0].target_address.well == "F1"
+                assert session.backend.pipette.active_channels == 4
         finally:
             session.close()
 
-    @pytest.mark.parametrize("case", ["tube", "unequal", "too-large", "multiple-sources", "split-policy"])
-    def test_source_and_volume_rejected_before_actions(self, tmp_path, case):
-        fixture = MultichannelFixture()
-        raw = fixture.raw()
-        if case == "tube": raw["labware"]["source"]["load_name"] = "opentrons_24_tuberack_eppendorf_2ml_safelock_snapcap"
-        if case == "split-policy": raw["transfer_policy"] = {"stroke_mode": "balanced_split"}
-        session, bindings, intents = fixture.build(tmp_path, raw=raw)
+    def test_duplicate_identity_and_out_of_range_reject_before_actions(self, tmp_path):
+        session, bindings, intents = MultichannelFixture().build(tmp_path)
         try:
-            if case in {"unequal", "too-large"}:
-                i = 1 if case == "unequal" else 0
-                if case == "too-large": intents = tuple(replace(m, aliquots=(replace(m.aliquots[0], volume_uL=21),)) for m in intents)
-                else: intents = intents[:i] + (replace(intents[i], aliquots=(replace(intents[i].aliquots[0], volume_uL=10),)),) + intents[i+1:]
-            if case == "multiple-sources": intents = (replace(intents[0], aliquots=intents[0].aliquots * 2),) + intents[1:]
-            with pytest.raises(DriverValidationError): session.prepare_group("g", intents, bindings)
+            oversized = replace(intents[0], aliquots=(replace(intents[0].aliquots[0], volume_uL=21),))
+            for bad in ((intents[0], intents[0]), (oversized,)):
+                with pytest.raises(DriverValidationError):
+                    session.prepare_group("bad", bad, bindings)
             assert not session.backend.protocol.commands()
         finally:
             session.close()
@@ -112,7 +130,8 @@ class TestMultichannel:
     def test_tip_columns_and_restore(self, tmp_path):
         session, bindings, intents = MultichannelFixture().build(tmp_path)
         try:
-            with pytest.raises(DriverValidationError): session.restore_consumables({"tips": 1})
+            session.restore_consumables({"tips": 1})
+            assert session.backend.available_tips() == 95
             session.restore_consumables({"tips": 88})
             assert session.backend.available_tips() == 8
             feedback = session.execute_group(session.prepare_group("g", intents, bindings))
@@ -124,8 +143,50 @@ class TestMultichannel:
     def test_scalar_path_cannot_move_extra_wells(self, tmp_path):
         session, bindings, intents = MultichannelFixture().build(tmp_path)
         try:
-            with pytest.raises(DriverValidationError, match="complete-column"):
-                session.prepare_transfer(intents[0], bindings)
-            assert not session.backend.protocol.commands()
+            result = session.execute_transfer(session.prepare_transfer(intents[0], bindings))
+            assert result.outcome == "completed" and result.consumed_resources == {"tips": 1}
+            assert session.backend.pipette.active_channels == 1
         finally:
             session.close()
+
+
+@pytest.mark.parametrize("model", ["p20_multi_gen2", "flex_8channel_50", "flex_8channel_1000"])
+def test_restart_column_to_column_mix_and_dependency(tmp_path, model):
+    from culsma_opentrons.operations.models import PipetteMixIntent
+    from culsma_opentrons.nozzles import aligned_endpoint, coupled_stroke, ordered_members, pickup_anchor
+    fixture = MultichannelFixture()
+    raw = fixture.raw()
+    if model.startswith("flex"):
+        rack = "opentrons_flex_96_tiprack_" + ("50ul" if model.endswith("50") else "1000ul")
+        raw.update(robot_type="Flex", pipette=model, mount="left", tiprack={"load_name":rack, "slot":"C2"})
+        raw["labware"]["source"]["slot"] = "D1"
+        raw["labware"]["target"]["slot"] = "C3"
+    raw["bindings"].update({f"s{i}":{"labware":"target", "well": f"{r}2"} for i,r in enumerate("ABCDEFGH")})
+    session, bindings, intents = fixture.build(tmp_path, raw=raw)
+    try:
+        # Restart in the middle of the first tip column.
+        session.restore_consumables({"tips": 5})
+        intents = tuple(replace(r, aliquots=(replace(r.aliquots[0],source=ResolvedContainerRef(f"s{i}")),))
+                        for i,r in enumerate(intents[:3]))
+        prepared = session.prepare_group("plate-to-plate", intents, bindings)
+        members = prepared.requests
+        assert aligned_endpoint(session.backend, [r.target_address for r in members])
+        assert coupled_stroke(session.backend, members)
+        assert ordered_members(session.backend, members) == [0,1,2]
+        assert pickup_anchor(session.backend.pipette.tip_racks[0], 5, 3).well_name == "H1"
+        cmd = prepared.operation.commands[0]
+        assert (cmd.source_address.well, cmd.target_address.well) == ("C2","C1")
+        result = session.execute_group(prepared)
+        assert result.outcome == "completed" and result.consumed_resources == {"tips":3}
+        mix = tuple(PipetteMixIntent(r.step_id, r.target, (TransferAliquot(r.target, 20),)) for r in intents)
+        result = session.execute_group(session.prepare_group("mix", mix, bindings))
+        assert result.outcome == "completed" and session.backend.available_tips() == 85
+        assert [m["channel"] for m in result.payload["member_descriptions"]] == [5,6,7]
+        chained = (intents[0], replace(intents[1], aliquots=(TransferAliquot(intents[0].target, 20),)))
+        plan = session.prepare_group("chain", chained, bindings)
+        assert [wave.operation.active_channels for wave in plan.waves] == [1,1]
+        assert not session.describe_group(plan)["reordering_required"]
+        session.discard_group(plan)
+        assert all(w.preparation_id not in session.groups.preparations for w in plan.waves)
+    finally:
+        session.close()

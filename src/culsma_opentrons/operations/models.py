@@ -75,6 +75,10 @@ class TransferIntent:
 
 
 @dataclass(frozen=True)
+class PipetteMixIntent(TransferIntent):
+    """A validated same-well aspirate and dispense."""
+
+@dataclass(frozen=True)
 class ActionMapping:
     action_id: str
     aliquot_index: int

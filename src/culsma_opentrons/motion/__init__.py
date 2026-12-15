@@ -1,1 +1,3 @@
-"""Whole-labware device motion; no experiment semantics or OS dependency."""
+"""Compatibility exports; implementation lives in the instrument/processing owner."""
+
+__all__ = []

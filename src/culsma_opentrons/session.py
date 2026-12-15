@@ -31,19 +31,22 @@ class SimulatorSession:
         self.bindings = bindings
         self.driver = driver
         self.transfers = driver.transfers
+        from .instruments.pipetting.translator import OpentronsConsumableProjection
+        self.transfer_assessor = OpentronsConsumableProjection(
+            backend.pipette.min_volume, backend.pipette.max_volume, backend.config.transfer_policy.stroke_mode)
         self.normalizer = normalizer or OpentronsReceiptNormalizer()
         self.closed = False
-        from .modules.assembly import ModuleInteractorAssembler
-        from .modules.interactors import OrbitalShakeInteractor
+        from culsma_opentrons.processing.assembly import ModuleInteractorAssembler
+        from culsma_opentrons.instruments.heater_shaker.interactors import OrbitalShakeInteractor
         self.thermal = thermal if thermal is not None else ModuleInteractorAssembler().thermal(backend, bindings)
         self.agitation = OrbitalShakeInteractor(backend, bindings)
-        from .modules.magnetic_interactors import MagneticSeparationInteractor
+        from culsma_opentrons.instruments.magnet.interactors import MagneticSeparationInteractor
         self.magnetic = backend.magnetic = MagneticSeparationInteractor(backend, bindings)
-        from .interactors import MultichannelTransferInteractor, MultichannelBatchInteractor
+        from culsma_opentrons.instruments.pipetting.interactors import MultichannelTransferInteractor, MultichannelBatchInteractor
         self.groups = MultichannelTransferInteractor(backend, bindings, self.normalizer)
         self.batches = MultichannelBatchInteractor(self.groups)
-        from .modules.parallel import ParallelProcessingInteractor
-        from .modules.pooling import ProcessingPoolInteractor
+        from culsma_opentrons.processing.parallel import ParallelProcessingInteractor
+        from culsma_opentrons.processing.pooling import ProcessingPoolInteractor
         self.processing_wave = ParallelProcessingInteractor(self)
         self.processing_pool = ProcessingPoolInteractor(self)
 
@@ -76,13 +79,13 @@ class SimulatorSession:
             },
             int(self.backend.pipette.channels),
             self.processing_capabilities(),
-            ("operation", "batch", "wave") if self.supports_collective_execution else ("operation", "member"),
+            ("operation", "member", "batch", "wave") if self.supports_collective_execution else ("operation", "member"),
             self.motion_capabilities(),
             self.transfers.supported_requirements(),
         )
 
     def motion_capabilities(self):
-        from .motion.interactors import MotionConfigurationInteractor
+        from culsma_opentrons.instruments.plate_transport.interactors import MotionConfigurationInteractor
         return MotionConfigurationInteractor().capabilities(self.bindings.config) if self.motion is not None else {}
 
     def prepare_labware_move(self, intent):
@@ -100,7 +103,7 @@ class SimulatorSession:
         return self.motion.execute(prepared)
 
     def instrument_drivers(self):
-        from .modules.interactors import ModuleConfigurationInteractor
+        from culsma_opentrons.processing.configuration import ModuleConfigurationInteractor
         return {
             "pipetting": ("transfer",),
             "plate_transport": ("labware_move",),
@@ -109,7 +112,7 @@ class SimulatorSession:
         }
 
     def processing_capabilities(self):
-        from .modules.interactors import ModuleConfigurationInteractor
+        from culsma_opentrons.processing.configuration import ModuleConfigurationInteractor
         config = self.bindings.config
         docks = self.motion_capabilities().get("docks", {})
         capabilities = ModuleConfigurationInteractor().capabilities(
@@ -123,10 +126,10 @@ class SimulatorSession:
         return capabilities
 
     def transfer_selection_capabilities(self):
-        return ("centrifuge_supernatant",) if self.centrifuges else ()
+        return (("centrifuge_supernatant",) if self.centrifuges else ()) + (("pipette_mix",) if self.supports_collective_execution else ())
 
     def prepare_centrifuge(self, intent, bindings):
-        from .centrifuge import CentrifugeIntent
+        from culsma_opentrons.instruments.centrifuge import CentrifugeIntent
 
         self.check_ready()
         if not isinstance(intent, CentrifugeIntent):
@@ -220,6 +223,7 @@ class SimulatorSession:
         return self.motion.pin_transfer(prepared) if self.motion is not None else prepared
 
     def resolve_request(self, intent):
+        from .operations.models import PipetteMixIntent
         if not isinstance(intent, TransferIntent):
             raise DriverValidationError(
                 "DRV_OT_REQUEST_INVALID", "Resolved TransferIntent is required"
@@ -249,7 +253,7 @@ class SimulatorSession:
                     for a in intent.aliquots
                 ),
                 intent.span,
-                requirements=intent.requirements,
+                requirements=intent.requirements, pipette_mix=isinstance(intent, PipetteMixIntent),
             )
         except KeyError as error:
             raise DriverValidationError(
@@ -257,19 +261,24 @@ class SimulatorSession:
             ) from error
         return request
 
-    def prepare_group(self, group_id, intents, bindings):
+    def prepare_group(self, group_id, intents, bindings, *, previous_tips=None, preserve_order=False):
         self.check_ready()
         self.bind_references(bindings)
         requests = tuple(self.resolve_request(intent) for intent in intents)
-        if len(requests) == 96:
-            return self.batches.prepare(group_id, tuple(intents), requests)
-        return self.groups.prepare(group_id, intents, requests)
+        return self.batches.prepare(group_id, tuple(intents), requests, previous_tips=previous_tips, preserve_order=preserve_order)
 
     def describe_group(self, prepared):
         from .models import PreparedMultichannelBatch
         if isinstance(prepared, PreparedMultichannelBatch):
             return self.batches.describe(prepared)
         return self.groups.describe(prepared)
+
+    def discard_group(self, prepared):
+        """Release one-shot plans after a no-action preview."""
+        for wave in getattr(prepared, "waves", (prepared,)):
+            self.groups.preparations.pop(wave.preparation_id, None)
+        self.batches.preparations.pop(prepared.preparation_id, None)
+        self.batches.next_wave.pop(prepared.preparation_id, None)
 
     def wave_plans(self, prepared):
         return prepared.waves
@@ -288,6 +297,7 @@ class SimulatorSession:
         producer = self._supernatant_preparations.get(prepared.preparation_id)
         return {
             **({"selection": {"kind": "centrifuge_supernatant", "producer_step_id": producer}} if producer else {}),
+            "active_channels": prepared.operation.active_channels,
             "transfers": [asdict(command) for command in prepared.operation.commands],
             "resource_requirements": {"tips": len(prepared.operation.commands)},
             **({"constraint_resolution": [c.to_payload() for c in prepared.operation.constraint_resolution]}
@@ -322,6 +332,40 @@ class SimulatorSession:
         if self.motion is not None:
             self.motion.require_known()
         self.backend.check_ready()
+
+    def restore_labware_positions(self, revision, positions):
+        """Rebuild only the official virtual context for an operator-declared placement."""
+        from copy import deepcopy
+        from .backend import OfficialSimulatorBackend
+        from .assembly import build_driver
+        from .instruments.plate_transport.interactors import LabwareMotionInteractor
+        if self.motion is None:
+            raise DriverValidationError('DRV_OT_MOTION_UNSUPPORTED', 'No configured motion capability')
+        saved = {**self.motion.state, 'revision': revision, 'positions': deepcopy(positions)}
+        motion = LabwareMotionInteractor(self.bindings.config, self.motion.repository, saved)
+        # Completed driver state may be ahead of the host during receipt recovery.
+        if revision < self.motion.state['revision']:
+            return
+        if revision == self.motion.state['revision']:
+            if self.motion.positions() != positions:
+                raise DriverValidationError('DRV_OT_POSITION_CONFLICT', 'Different placements at the same state revision')
+            return
+        self.motion.require_known()
+        backend = OfficialSimulatorBackend(self.bindings.config, positions)
+        previous, old_backend = dict(self.__dict__), self.backend
+        old_binding_backend = self.bindings.backend
+        try:
+            backend.progress = self.progress
+            self.bindings.backend = backend
+            motion.attach(backend)
+            self.__init__(backend, self.bindings, build_driver(self.bindings), normalizer=self.normalizer, motion=motion)
+            motion.repository.save(saved)
+        except BaseException:
+            self.__dict__.update(previous)
+            self.bindings.backend = old_binding_backend
+            backend.close()
+            raise
+        old_backend.close()
 
     def restore_consumables(self, consumption):
         if self.motion is None:
@@ -376,7 +420,7 @@ class SimulatorSession:
 
 
     def prepare_magnetic_separation(self, intent, bindings):
-        from .modules.models import MagneticReleaseIntent
+        from culsma_opentrons.instruments.magnet.models import MagneticReleaseIntent
         self.check_ready()
         if not isinstance(intent, MagneticReleaseIntent):
             self.bind_references(bindings)
@@ -388,7 +432,7 @@ class SimulatorSession:
 
     @observed_operation('magnetic_separation')
     def execute_magnetic_operation(self, prepared):
-        from .modules.models import MagneticReleaseIntent
+        from culsma_opentrons.instruments.magnet.models import MagneticReleaseIntent
         self.check_ready()
         if self.motion is not None and not isinstance(prepared.intent, MagneticReleaseIntent):
             self.motion.consume_processing(prepared)
@@ -396,7 +440,7 @@ class SimulatorSession:
 
     def prepare_magnetic_transfer(self, intent, bindings, selection):
         from dataclasses import replace
-        from .modules.models import MagneticSourceSelection
+        from culsma_opentrons.instruments.magnet.models import MagneticSourceSelection
         if not isinstance(selection, MagneticSourceSelection):
             raise DriverValidationError("DRV_OT_MAGNETIC_SELECTION", "Typed selection required")
         self.check_ready()

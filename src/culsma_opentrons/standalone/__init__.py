@@ -13,8 +13,6 @@ class StandaloneProgramExecutor:
         self.sessions = sessions or SimulatorSessionFactory()
 
     def validate_plan(self, plan, config):
-        if 'multi' in config.pipette:
-            raise ValueError('Standalone scalar requests require a single-channel pipette')
         steps = [s for p in plan.plans for s in PlanStepTree.leaves(p.steps)]
         if set(config.bindings) != {s.step_id for s in steps if s.op == 'AllocContainer'}:
             raise ValueError('Deck bindings must exactly match plan allocation IDs')
@@ -31,13 +29,16 @@ class StandaloneProgramExecutor:
         if marker.exists():
             raise ValueError('DRV_OT_RUN_EXISTS: use a new artifact directory; automatic resume is unsupported')
         sessions = []
+        grouped_ids = set()
 
         @contextmanager
         def preflight_factory(plan, state):
             self.validate_plan(plan, config)
             session = self.sessions.create(config, device_dir)
             sessions.append(session)
-            yield StandaloneDriver(state, config, session, preflight=True)
+            grouped_ids.update(member.step_id for protocol in plan.plans for group in protocol.steps
+                               if group.op == "MutationGroup" for member in PlanStepTree.children(group))
+            yield StandaloneDriver(state, config, session, preflight=True, grouped_ids=grouped_ids)
 
         @contextmanager
         def execution_factory(plan, state):
@@ -45,7 +46,7 @@ class StandaloneProgramExecutor:
             # Exclusive creation prevents accidental replay of an interrupted run.
             with marker.open('x') as stream:
                 json.dump({'mode': 'simulation', 'configuration_revision': config.fingerprint()}, stream)
-            driver = StandaloneDriver(state, config, sessions[0])
+            driver = StandaloneDriver(state, config, sessions[0], grouped_ids=grouped_ids)
             try:
                 yield driver
             finally:

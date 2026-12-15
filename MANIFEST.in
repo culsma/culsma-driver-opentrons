@@ -1,2 +1,3 @@
 include requirements.lock
+recursive-include tests *.py *.json
 recursive-include examples *.md *.culs *.json

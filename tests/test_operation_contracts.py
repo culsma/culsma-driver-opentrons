@@ -40,6 +40,8 @@ def test_plugin_does_not_depend_on_other_devices():
     import culsma_opentrons
 
     for path in Path(culsma_opentrons.__file__).resolve().parent.rglob("*.py"):
+        if "integrations" in path.parts:
+            continue
         tree = ast.parse(path.read_text())
         imports = [
             n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)

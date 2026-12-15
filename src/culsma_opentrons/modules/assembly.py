@@ -1,15 +1,9 @@
-"""Composition only: the session consumes one thermal capability boundary."""
+"""Compatibility exports; implementation lives in the instrument/processing owner."""
+from culsma_opentrons.processing.assembly import HeaterShakerHoldInteractor as HeaterShakerHoldInteractor
+from culsma_opentrons.processing.assembly import ModuleConfigurationInteractor as ModuleConfigurationInteractor
+from culsma_opentrons.processing.assembly import ModuleInteractorAssembler as ModuleInteractorAssembler
+from culsma_opentrons.processing.assembly import TemperatureHoldInteractor as TemperatureHoldInteractor
+from culsma_opentrons.processing.assembly import ThermalHoldRouterInteractor as ThermalHoldRouterInteractor
+from culsma_opentrons.processing.assembly import ThermocyclerHoldInteractor as ThermocyclerHoldInteractor
 
-from .interactors import ModuleConfigurationInteractor, TemperatureHoldInteractor
-from .thermal_router_interactors import ThermalHoldRouterInteractor
-from .thermocycler_interactors import ThermocyclerHoldInteractor
-from .incubation_interactors import HeaterShakerHoldInteractor
-
-
-class ModuleInteractorAssembler:
-    def thermal(self, backend, bindings):
-        return ThermalHoldRouterInteractor(backend, bindings, {
-            ModuleConfigurationInteractor.temperature: TemperatureHoldInteractor(backend, bindings),
-            ModuleConfigurationInteractor.thermocycler: ThermocyclerHoldInteractor(backend, bindings),
-            ModuleConfigurationInteractor.heater_shaker: HeaterShakerHoldInteractor(backend, bindings),
-        })
+__all__ = ['HeaterShakerHoldInteractor', 'ModuleConfigurationInteractor', 'ModuleInteractorAssembler', 'TemperatureHoldInteractor', 'ThermalHoldRouterInteractor', 'ThermocyclerHoldInteractor']

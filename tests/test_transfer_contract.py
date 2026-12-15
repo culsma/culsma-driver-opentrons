@@ -151,11 +151,11 @@ def test_transfer_contract_boundaries():
     from pathlib import Path
     import culsma_opentrons
     root = Path(culsma_opentrons.__file__).parent
-    for filename, forbidden in [('transfer.py', {'backend','binding','request_mapper','translator'}),
+    for filename, forbidden in [('instruments/pipetting/transfer.py', {'backend','binding','request_mapper','translator'}),
                                  ('driver.py', {'translator','transfer','backend'}),
-                                 ('request_mapper.py', {'backend'})]:
+                                 ('instruments/pipetting/request_mapper.py', {'backend'})]:
         tree = ast.parse((root / filename).read_text())
-        imports = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        imports = {(n.module or '').rsplit('.', 1)[-1] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         assert not imports & forbidden
 
 

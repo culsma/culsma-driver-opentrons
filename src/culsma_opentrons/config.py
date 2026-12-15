@@ -4,9 +4,9 @@ import hashlib
 import json
 from typing import Any
 
-from .centrifuge.configuration import ReferenceCentrifugeConfiguration
+from culsma_opentrons.instruments.centrifuge.configuration import ReferenceCentrifugeConfiguration
 from .models import WellAddress
-from .policy import TransferPolicy
+from culsma_opentrons.instruments.pipetting.policy import TransferPolicy
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,8 @@ class DeckConfiguration:
         racks = {"p300_single_gen2": "opentrons_96_tiprack_300ul", "p20_single_gen2": "opentrons_96_tiprack_20ul",
                  "p300_multi_gen2": "opentrons_96_tiprack_300ul", "p20_multi_gen2": "opentrons_96_tiprack_20ul"}
         if raw["robot_type"] == "Flex":
-            racks = {"flex_1channel_1000": "opentrons_flex_96_tiprack_1000ul", "flex_1channel_50": "opentrons_flex_96_tiprack_50ul"}
+            racks = {"flex_8channel_50": "opentrons_flex_96_tiprack_50ul", "flex_8channel_1000": "opentrons_flex_96_tiprack_1000ul",
+                     "flex_1channel_1000": "opentrons_flex_96_tiprack_1000ul", "flex_1channel_50": "opentrons_flex_96_tiprack_50ul"}
         if raw["pipette"] not in racks:
             raise ValueError("Unsupported pipette")
         policy = TransferPolicy.from_dict(raw.get("transfer_policy", {}))
@@ -71,7 +72,7 @@ class DeckConfiguration:
             raise ValueError("Pipette and tiprack must be a supported matching pair")
         if not isinstance(raw["labware"], dict) or not raw["labware"]:
             raise ValueError("labware must be a non-empty object")
-        from .modules.interactors import ModuleConfigurationInteractor
+        from culsma_opentrons.processing.configuration import ModuleConfigurationInteractor
         module_configuration=ModuleConfigurationInteractor()
         modules=module_configuration.parse(raw.get("modules",{}), raw["robot_type"])
         labware = {name: (module_configuration.labware(spec,modules) if isinstance(spec,dict) and 'module' in spec else validate_labware_spec(spec, raw['robot_type'])) for name,spec in raw['labware'].items()}
@@ -93,7 +94,7 @@ class DeckConfiguration:
             bindings[step_id] = WellAddress(**address)
         if len(set(bindings.values())) != len(bindings):
             raise ValueError("Two allocations cannot occupy the same physical well")
-        from .motion.interactors import MotionConfigurationInteractor
+        from culsma_opentrons.instruments.plate_transport.interactors import MotionConfigurationInteractor
         motion = MotionConfigurationInteractor()
         reference_devices = ReferenceCentrifugeConfiguration.parse_all(
             raw.get("reference_devices", {}), raw["robot_type"], labware, modules,
@@ -104,7 +105,7 @@ class DeckConfiguration:
             raise ValueError("Reference centrifuges require configured labware routes")
         if any(m["model"] == module_configuration.magnetic_block for m in modules.values()) and not moves:
             raise ValueError("Magnetic Block requires OS-managed docking and removal routes")
-        from .environment import EnvironmentProfile
+        from culsma_opentrons.instruments.incubator.environment import EnvironmentProfile
         environment_specs = raw.get('reference_environments', {})
         if not isinstance(environment_specs, dict):
             raise ValueError('reference_environments must be a configuration object')

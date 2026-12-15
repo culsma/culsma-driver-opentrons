@@ -46,6 +46,7 @@ class OpentronsReceiptNormalizer:
         complete = (
             method_matches and
             module_matches and
+            ("active_channels" not in description or self.channel_count(raw) == description["active_channels"]) and
             identity_matches
             and bool(expected)
             and raw.get("phase") == "simulated"
@@ -77,5 +78,7 @@ class OpentronsReceiptNormalizer:
         )
 
     def channel_count(self, payload):
-        channels = payload.get("instrument", {}).get("channels", 1)
-        return channels if type(channels) is int and channels in {1, 8} else 0
+        instrument = payload.get("instrument", {})
+        channels = instrument.get("active_channels", instrument.get("channels", 1))
+        capacity = instrument.get("channels", 1)
+        return channels if type(capacity) is int and type(channels) is int and 1 <= channels <= capacity <= 8 else 0

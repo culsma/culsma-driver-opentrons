@@ -6,10 +6,11 @@ from culsma.runtime.material.refs import MaterialRefResolver
 from culsma.runtime.material.args import arg_call, arg_quantity, call_arg_value
 from ..models import DriverValidationError, SimulatorBinding, ContainerHandle
 from ..operations import ResolvedContainerRef, TransferIntent, TransferAliquot
-from ..centrifuge.models import CentrifugeIntent, DriveUnit
-from ..environment import EnvironmentRequest
-from ..mixing import PipetteMixRequest
-from ..modules.models import TemperatureHoldIntent, OrbitalShakeIntent, TemperatureTargetVolume
+from culsma_opentrons.instruments.centrifuge.models import CentrifugeIntent, DriveUnit
+from culsma_opentrons.instruments.incubator.environment import EnvironmentRequest
+from culsma_opentrons.instruments.pipetting.mixing import PipetteMixRequest
+from culsma_opentrons.processing.thermal_models import TemperatureHoldIntent, TemperatureTargetVolume
+from culsma_opentrons.instruments.heater_shaker.models import OrbitalShakeIntent
 from culsma.runtime.values import RuntimeValueResolver
 from culsma.domains.agitation import AgitationMode, ShakeMotion
 from culsma.pipeline.external_boundary import DEFAULT_EXTERNAL_PARAMETER_NORMALIZER
@@ -173,6 +174,12 @@ class ProgramOperationMapper:
         if not sources or target is None:
             raise DriverValidationError('DRV_OT_TRANSFER_UNSUPPORTED', 'No resolved material transfer')
         environment = environment_request(step)
+        sources = [source for source in sources if not (
+            source.get("mode") in {"quantified", "quantified_self_noop"}
+            and source.get("qty", {}).get("unit") in {"uL", "mL", "L"}
+            and source["qty"]["value"] == 0)]
+        if not sources:
+            return MappedOperation("no_action", bindings=bindings, environment=environment, targets=(target,))
         if len(sources) == 1 and sources[0].get('mode') == 'quantified_self_noop':
             source = sources[0]
             address = next(b.address for b in bindings if b.reference.container_id == target)

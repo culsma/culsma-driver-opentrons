@@ -20,7 +20,7 @@ class ConfigurationProfileInteractor:
                 'fields': [
                     {'path': ['robot_type'], 'label': 'Robot', 'section': 'platform', 'options': ['OT-2','Flex']},
                     {'path': ['api_level'], 'label': 'API level', 'section': 'platform', 'options': ['2.20']},
-                    {'path': ['pipette'], 'label': 'Pipette', 'section': 'instruments', 'options': ['p300_single_gen2','p20_single_gen2','p300_multi_gen2','p20_multi_gen2','flex_1channel_1000','flex_1channel_50']},
+                    {'path': ['pipette'], 'label': 'Pipette', 'section': 'instruments', 'options': ['p300_single_gen2','p20_single_gen2','p300_multi_gen2','p20_multi_gen2','flex_1channel_1000','flex_1channel_50','flex_8channel_50','flex_8channel_1000']},
                     {'path': ['mount'], 'label': 'Mount', 'section': 'instruments', 'options': ['left','right']},
                     {'path': ['tiprack','load_name'], 'label': 'Tip rack definition', 'section': 'layout'},
                     {'path': ['tiprack','slot'], 'label': 'Tip rack slot', 'section': 'layout'},

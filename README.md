@@ -35,3 +35,43 @@ stops all treatment before unloading. Command latency, ramp times and physical
 performance are not established by simulation. Failed waves retain uncertain
 results and do not dispatch the next wave. Development tests and CLI evidence do
 not mean this branch has been released or installed remotely.
+
+### Culsma OS integration
+
+The optional `culsma_opentrons.integrations.culsma_os` package owns OS request
+conversion and device factories. It registers `opentrons-simulator` in
+`culsma.os_devices` and `os-opentrons-simulator` in `culsma.program_executors`.
+The standalone `opentrons-simulator` executor continues to work without OS.
+OS discovers the installed plugin; it does not contain an Opentrons adapter.
+
+## Code organization (development branch)
+
+Instrument implementations follow the Hamilton driver's ownership structure:
+
+```text
+src/culsma_opentrons/
+├── instruments/
+│   ├── pipetting/        Transfer planning, mixing, nozzles and transfer methods
+│   ├── magnet/           Magnetic separation, release and transfer access
+│   ├── centrifuge/       Reference centrifuge configuration and simulation
+│   ├── incubator/        Reference environmental incubation
+│   ├── heater_shaker/    Orbital shaking and heated holds
+│   ├── plate_transport/  Labware moves, docks and persistent motion state
+│   ├── temperature/      Native Temperature Module holds
+│   └── thermocycler/     Native Thermocycler holds and lid access
+├── processing/           Shared module configuration, thermal routing and waves
+├── standalone/           Independent language CLI adapter
+├── integrations/culsma_os/  Optional OS adapter and plugin factories
+├── operations/           Common typed operation contracts
+├── layout/               Shared deck layout profiles
+├── assembly.py           Session composition
+├── session.py            Shared execution lifecycle and feedback
+├── backend.py            Official simulator API boundary
+└── config.py, models.py, binding.py, …  Shared configuration and data contracts
+```
+
+The former `modules/`, `motion/`, `centrifuge/` and root pipetting paths remain
+explicit compatibility exports. Their implementations live only in the new
+owners; internal callers use those owners directly. Plugin names, standalone
+CLI contracts and workstation configuration formats remain unchanged.
+`tests/test_instrument_architecture.py` checks these boundaries and old imports.

@@ -1,10 +1,10 @@
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 from .operations import ResolvedContainerRef
-from .modules.models import MagneticSourceSelection
+from culsma_opentrons.instruments.magnet.models import MagneticSourceSelection
 from copy import deepcopy
 from culsma.common.source import Span
-from .policy import TransferPolicy
+from culsma_opentrons.instruments.pipetting.policy import TransferPolicy
 from dataclasses import field
 from pathlib import Path
 from culsma.pipeline.plan_nodes import PlanProgram
@@ -40,6 +40,7 @@ class TransferRequest:
     span: Span | None = None
     magnetic_selection: MagneticSourceSelection | None = None
     requirements: tuple[str, ...] = ()
+    pipette_mix: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ class TransferOperation:
     span: Span | None = None
     magnetic_selection: MagneticSourceSelection | None = None
     constraint_resolution: tuple[AppliedTransferConstraint, ...] = ()
+    active_channels: int = 1
 
 
 @dataclass(frozen=True)

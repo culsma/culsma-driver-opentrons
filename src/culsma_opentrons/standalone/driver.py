@@ -1,22 +1,26 @@
 """Core Driver implementation for a standalone simulated workstation."""
-from copy import deepcopy
+from copy import copy, deepcopy
+from culsma.driver.groups import GroupDriverResult
+from ..operations.models import PipetteMixIntent, ResolvedContainerRef, TransferAliquot
 from culsma.driver.base import DriverCapabilityResult, DriverResult
 from ..models import DriverValidationError, ContainerHandle, TransferCommand
-from ..interactors import TransferConstraintMethodInteractor
+from culsma_opentrons.instruments.pipetting.interactors import TransferConstraintMethodInteractor
 from ..faults import OpentronsFaultMappingInteractor
-from ..motion.interactors import MotionConfigurationInteractor
-from ..motion.models import LabwareMoveIntent
-from ..centrifuge.models import CycleSettings
-from ..environment import ReferenceEnvironmentInteractor
-from ..mixing import PipetteMixInteractor
-from ..translator import plan_strokes
+from culsma_opentrons.instruments.plate_transport.interactors import MotionConfigurationInteractor
+from culsma_opentrons.instruments.plate_transport.models import LabwareMoveIntent
+from culsma_opentrons.instruments.centrifuge.models import CycleSettings
+from culsma_opentrons.instruments.incubator.environment import ReferenceEnvironmentInteractor
+from culsma_opentrons.instruments.pipetting.mixing import PipetteMixInteractor
+from culsma_opentrons.instruments.pipetting.translator import plan_strokes
 from .mapping import ProgramOperationMapper
 
 
 class StandaloneDriver:
-    def __init__(self, state, config, session, *, preflight=False):
+    def __init__(self, state, config, session, *, preflight=False, grouped_ids=()):
         self.state, self.config, self.session = state, config, session
         self.preflight = preflight
+        self.supports_group_execution = session.supports_collective_execution
+        self.grouped_ids = grouped_ids
         self.mapper = ProgramOperationMapper(config, state)
         self.environment = ReferenceEnvironmentInteractor(config)
         self.mixer = PipetteMixInteractor(session.bindings)
@@ -28,8 +32,8 @@ class StandaloneDriver:
         self.state.artifacts['device_execution'] = {'mode': 'preflight' if preflight else 'simulation',
             'configuration_revision': config.fingerprint(), 'receipts': self.receipts}
 
-    def projected_positions(self, step_id):
-        positions = dict(self.positions)
+    def projected_positions(self, step_id, current=None):
+        positions = dict(self.positions if current is None else current)
         for route in self.config.labware_moves.get(step_id, []):
             destination = route['destination']
             if destination in positions.values():
@@ -113,6 +117,9 @@ class StandaloneDriver:
         return tips
 
     def check(self, step):
+        # The core supplies the projected material for each member to execute_group.
+        if self.supports_group_execution and step.step_id in self.grouped_ids:
+            return DriverCapabilityResult(True, "DRV_OT_GROUP_MEMBER")
         try:
             if not self.preflight:
                 self.session.check_ready()
@@ -124,6 +131,90 @@ class StandaloneDriver:
         except (ValueError, TypeError, KeyError) as error:
             return DriverCapabilityResult(False, getattr(error, 'code', 'DRV_OT_MAPPING_INVALID'),
                 payload={'message': str(error), 'step_id': step.step_id, 'phase': 'preflight' if self.preflight else 'check', 'retry_safe': self.preflight})
+
+    def preserves_group_material(self, group, description):
+        if not description.get("reordering_required"):
+            return True
+        material = group.members[0].before_material_state
+        for wave in description["waves"]:
+            for index in wave["semantic_ordinals"]:
+                member = group.members[index]
+                if (member.runtime_step.gate or {}).get("runtime_conditions"):
+                    return False
+                result = self.mapper.compute.apply_step(member.runtime_step, material)
+                if not result.ok:
+                    return False
+                material = result.material_state
+        return material == group.members[-1].material_result.material_state
+
+    def execute_group(self, group):
+        ids = tuple(m.driver_step.step_id for m in group.members)
+        operations = []
+        mapper = self.mapper
+        positions = self.positions
+        try:
+            for member in group.members:
+                state = copy(self.state)
+                state.artifacts = {**state.artifacts, "material_state": member.before_material_state}
+                self.mapper = ProgramOperationMapper(self.config, state)
+                step = member.driver_step
+                operation = self.mapper.map(step)
+                positions = self.projected_positions(step.step_id, positions)
+                tips = self.validate(step, operation, positions)
+                operations.append((step, operation, positions, tips))
+            if any(op.kind == "no_action" or op.environment or op.producer_step_id or self.config.labware_moves.get(step.step_id)
+                   for step, op, _, _ in operations):
+                if self.tips_required + sum(item[3] for item in operations) > self.session.backend.tip_capacity():
+                    raise DriverValidationError("DRV_OT_TIPS_INSUFFICIENT", "Insufficient tips for this group")
+                results = []
+                for item in operations:
+                    self.prepared[item[0].step_id] = item
+                    result = self.execute(item[0])
+                    results.append(result)
+                    if not result.ok:
+                        break
+                results.extend([DriverResult(False, "DRV_OT_NOT_STARTED")] * (len(ids) - len(results)))
+                return GroupDriverResult(ids, tuple(results))
+            intents = []
+            for step, op, _, _ in operations:
+                if op.kind == "mix":
+                    ref = ResolvedContainerRef(op.request.target.id)
+                    intents.append(PipetteMixIntent(step.step_id, ref, (TransferAliquot(ref, op.request.volume_uL),),
+                                                   step.span, op.request.requirements))
+                else:
+                    intents.append(op.request)
+            prepared = self.session.prepare_group(group.step_id, intents, operations[0][1].bindings,
+                                                  previous_tips=self.tips_required if self.preflight else None)
+            description = self.session.describe_group(prepared)
+            if not self.preserves_group_material(group, description):
+                self.session.discard_group(prepared)
+                prepared = self.session.prepare_group(group.step_id, intents, operations[0][1].bindings,
+                    previous_tips=self.tips_required if self.preflight else None, preserve_order=True)
+                description = self.session.describe_group(prepared)
+            self.tips_required += description["resource_requirements"]["tips"]
+            if self.preflight:
+                self.session.discard_group(prepared)
+                return GroupDriverResult(ids, tuple(DriverResult(True, "DRV_OT_PREFLIGHT") for _ in ids))
+            waves = getattr(prepared, "waves", ())
+            results = {}
+            for wave in waves or (prepared,):
+                feedback = (self.session.execute_group_wave(prepared, wave) if waves
+                            else self.session.execute_group(prepared))
+                payload = {**feedback.payload, "outcome": feedback.outcome, "error_severity": "fatal"}
+                self.receipts.append(payload)
+                ok = feedback.outcome == "completed"
+                for member_id in payload["member_step_ids"]:
+                    results[member_id] = DriverResult(ok, "DRV_OT_SIMULATED" if ok else "DRV_OT_TRANSFER_FAILED",
+                                                      {"wave_id": wave.group_id, "outcome": feedback.outcome})
+                if not ok:
+                    break
+            return GroupDriverResult(ids, tuple(results.get(i, DriverResult(False, "DRV_OT_NOT_STARTED")) for i in ids))
+        except (ValueError, KeyError, TypeError) as error:
+            failure = DriverResult(False, getattr(error, "code", "DRV_OT_GROUP_INVALID"),
+                                   {"message": str(error), "error_severity": "fatal"})
+            return GroupDriverResult(ids, (failure,) * len(ids))
+        finally:
+            self.mapper = mapper
 
     def execute_routes(self, step_id):
         for index, route in enumerate(self.config.labware_moves.get(step_id, [])):
@@ -167,6 +258,8 @@ class StandaloneDriver:
             feedback = self.session.execute_centrifuge(prepared)
             return DriverResult(feedback.outcome == 'completed', 'DRV_OT_SIMULATED' if feedback.outcome == 'completed' else 'DRV_OT_CENTRIFUGE_FAILED',
                                 {**payload, **feedback.payload, 'outcome': feedback.outcome, 'error_severity': 'fatal'})
+        if operation.kind == 'no_action':
+            payload['evidence_scope'] = 'no_liquid_movement'
         if operation.kind == 'setup':
             payload['evidence_scope'] = 'declared_preloaded_materials'
         return DriverResult(True, 'DRV_OT_SIMULATED', payload)

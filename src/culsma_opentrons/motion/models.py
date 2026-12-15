@@ -1,18 +1,6 @@
-from dataclasses import dataclass
+"""Compatibility exports; implementation lives in the instrument/processing owner."""
+from culsma_opentrons.instruments.plate_transport.models import LabwareMoveIntent as LabwareMoveIntent
+from culsma_opentrons.instruments.plate_transport.models import PreparedLabwareMove as PreparedLabwareMove
+from culsma_opentrons.instruments.plate_transport.models import dataclass as dataclass
 
-
-@dataclass(frozen=True)
-class LabwareMoveIntent:
-    step_id: str
-    labware: str
-    source: str
-    destination: str
-    position_revision: int
-
-
-@dataclass(frozen=True)
-class PreparedLabwareMove:
-    preparation_id: str
-    intent: LabwareMoveIntent
-    configuration_revision: str
-    position_revision: int
+__all__ = ['LabwareMoveIntent', 'PreparedLabwareMove', 'dataclass']

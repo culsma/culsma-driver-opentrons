@@ -191,8 +191,15 @@ def test_invalid_motion_never_submits(tmp_path,problem):
         if problem=='same': intent=replace(intent,destination='D1')
         if problem=='source': intent=replace(intent,source='C1')
         if problem=='position-revision': intent=replace(intent,position_revision=1)
-        if problem=='configuration': session.motion.config.labware_moves['transfer'][0]['destination']='C2'
-        if problem in {'foreign','modified'}:
+        if problem=='configuration':
+            prepared=session.prepare_labware_move(intent)
+            session.motion.config.labware_moves['transfer'][0]['destination']='C2'
+            with pytest.raises(DriverValidationError) as error:
+                session.execute_labware_move(prepared)
+            assert error.value.code == 'DRV_OT_MOTION_STALE'
+            # The position is still valid; a fresh preparation uses the new configuration.
+            assert session.prepare_labware_move(intent).configuration_revision == session.motion.config.fingerprint()
+        elif problem in {'foreign','modified'}:
             prepared=session.prepare_labware_move(intent)
             changed=replace(prepared,preparation_id='foreign' if problem=='foreign' else prepared.preparation_id)
             with pytest.raises(DriverValidationError): session.execute_labware_move(changed)
@@ -219,8 +226,34 @@ def test_configuration_and_durable_session_lock(tmp_path):
     with pytest.raises(ValueError): DeckConfiguration.from_dict(config)
 
 
+def test_changed_route_configuration_keeps_saved_position_and_accepts_new_moves(tmp_path):
+    fixture = MotionFixture()
+    old = fixture.open(tmp_path)
+    try:
+        assert old.execute_labware_move(old.prepare_labware_move(fixture.intent())).outcome == 'completed'
+        previous = dict(old.motion.state)
+    finally:
+        old.close()
+    config = fixture.config()
+    config['labware_moves']['transfer'][0]['destination'] = 'C2'
+    changed = DeckConfiguration.from_dict(config)
+    assert changed.fingerprint() != previous['configuration_revision']
+    session = SimulatorSessionFactory().create(changed, tmp_path)
+    try:
+        session.motion.require_known()
+        assert session.motion.state == previous
+        assert session.motion.positions()['assay'] == 'D2'
+        assert not session.backend.protocol.commands()
+        intent = LabwareMoveIntent('return', 'assay', 'D2', 'D1', 1)
+        assert session.execute_labware_move(session.prepare_labware_move(intent)).outcome == 'completed'
+        assert session.motion.positions()['assay'] == 'D1'
+        assert session.motion.state['revision'] == 2
+    finally:
+        session.close()
+
+
 def test_motion_module_architecture():
-    root=Path(__file__).resolve().parents[1]/'src/culsma_opentrons/motion'
+    root=Path(__file__).resolve().parents[1]/'src/culsma_opentrons/instruments/plate_transport'
     assert {p.name for p in root.glob('*.py')}=={'__init__.py','models.py','repository.py','interactors.py','reference_docks.py'}
     for p in root.glob('*.py'):
         tree=ast.parse(p.read_text())
@@ -314,3 +347,49 @@ def test_invalid_legacy_state_is_rejected_before_adoption(tmp_path):
     with pytest.raises(ValueError,match='MOTION_SAVED_CONFIGURATION_MISMATCH'):
         SimulatorSessionFactory().create(config,legacy,state_dir=tmp_path/'station')
     assert not (tmp_path/'station'/'motion-state.json').exists()
+
+
+def test_manual_position_update_rebuilds_virtual_context_without_move_commands(tmp_path):
+    session = MotionFixture().open(tmp_path)
+    try:
+        prepared = session.prepare_labware_move(MotionFixture().intent())
+        positions = {**session.motion.positions(), 'assay': 'D2'}
+        session.restore_labware_positions(1, positions)
+        assert session.motion.positions()['assay'] == 'D2'
+        assert str(session.backend.labware['assay'].parent) == 'D2'
+        assert not session.backend.protocol.commands()
+        with pytest.raises(DriverValidationError):
+            session.execute_labware_move(prepared)
+        intent = LabwareMoveIntent('return', 'assay', 'D2', 'D1', 1)
+        assert session.execute_labware_move(session.prepare_labware_move(intent)).outcome == 'completed'
+    finally:
+        session.close()
+    reopened = MotionFixture().open(tmp_path)
+    try:
+        assert reopened.motion.state['revision'] == 2
+        assert str(reopened.backend.labware['assay'].parent) == 'D1'
+        assert not reopened.backend.protocol.commands()
+    finally:
+        reopened.close()
+
+
+def test_old_manual_position_cannot_rewind_completed_virtual_motion(tmp_path):
+    session = MotionFixture().open(tmp_path)
+    try:
+        declared = {**session.motion.positions(), 'assay':'D2'}
+        session.restore_labware_positions(1, declared)
+        intent = LabwareMoveIntent('return','assay','D2','D1',1)
+        session.execute_labware_move(session.prepare_labware_move(intent))
+        commands = list(session.backend.protocol.commands())
+        session.restore_labware_positions(1, declared)
+        assert session.motion.state['revision'] == 2
+        assert session.motion.positions()['assay'] == 'D1'
+        assert str(session.backend.labware['assay'].parent) == 'D1'
+        assert session.backend.protocol.commands() == commands
+        session.motion.mark_uncertain()
+        session.restore_labware_positions(2, session.motion.positions())
+        assert session.motion.state['uncertain'] is True
+        with pytest.raises(DriverValidationError):
+            session.motion.require_known()
+    finally:
+        session.close()

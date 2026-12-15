@@ -4,9 +4,9 @@ from contextlib import contextmanager
 from .backend import OfficialSimulatorBackend
 from .binding import OpentronsBindingResolver
 from .driver import OpentronsSimulatorDriver
-from .request_mapper import TransferRequestMapper
-from .translator import OpentronsTransferTranslator
-from .transfer import OpentronsTransferDriver
+from culsma_opentrons.instruments.pipetting.request_mapper import TransferRequestMapper
+from culsma_opentrons.instruments.pipetting.translator import OpentronsTransferTranslator
+from culsma_opentrons.instruments.pipetting.transfer import OpentronsTransferDriver
 from .session import SimulatorSession
 
 
@@ -31,8 +31,8 @@ def build_driver(bindings):
 
 class SimulatorSessionAssembler:
     def build(self, state, config, motion_path=None, legacy_motion_path=None):
-        from .motion.repository import MotionStateRepository
-        from .motion.interactors import LabwareMotionInteractor, MotionStateAdoptionInteractor, MotionConfigurationInteractor
+        from culsma_opentrons.instruments.plate_transport.repository import MotionStateRepository
+        from culsma_opentrons.instruments.plate_transport.interactors import LabwareMotionInteractor, MotionStateAdoptionInteractor, MotionConfigurationInteractor
         motion = None
         if config.labware_moves or (motion_path is not None and MotionConfigurationInteractor().capabilities(config)):
             if motion_path is None:

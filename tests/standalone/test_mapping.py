@@ -81,10 +81,9 @@ def test_plan_bindings_and_routes_are_exact(snapshots):
         executor.validate_plan(snapshots['plan'], replace(config, labware_moves={'entry.s0::alloc': []}))
 
 
-def test_scalar_mapper_rejects_multichannel(snapshots):
+def test_scalar_mapper_accepts_multichannel(snapshots):
     config = DeckConfiguration.from_dict(workstation())
-    with pytest.raises(ValueError, match='single-channel'):
-        StandaloneProgramExecutor().validate_plan(snapshots['plan'], replace(config, pipette='p300_multi_gen2'))
+    StandaloneProgramExecutor().validate_plan(snapshots['plan'], replace(config, pipette='p300_multi_gen2'))
 
 
 def test_method_requirements_preserve_order_and_reject_unconsumed_constraints():

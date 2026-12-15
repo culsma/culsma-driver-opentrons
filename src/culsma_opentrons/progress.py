@@ -42,7 +42,7 @@ class OpentronsRunProgress:
         identity = self.step_identity(prepared)
         if identity is None:
             return operation()
-        from .modules.models import MagneticReleaseIntent
+        from culsma_opentrons.instruments.magnet.models import MagneticReleaseIntent
         if isinstance(getattr(prepared, 'intent', None), MagneticReleaseIntent):
             kind = 'magnetic_release'
         step = {'step_id': identity, 'ordinal': 1, 'kind': kind}

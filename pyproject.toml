@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "culsma-opentrons-simulator"
-version = "0.1.1rc1"
+version = "0.1.1rc2"
 description = "Culsma driver for Opentrons software simulation"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -20,6 +20,10 @@ opentrons-simulator = "culsma_opentrons.plugin:OpentronsSimulatorFactory"
 
 [project.entry-points."culsma.program_executors"]
 opentrons-simulator = "culsma_opentrons.standalone:StandaloneProgramExecutorFactory"
+os-opentrons-simulator = "culsma_opentrons.integrations.culsma_os.providers:OpentronsProgramExecutorFactory"
+
+[project.entry-points."culsma.os_devices"]
+opentrons-simulator = "culsma_opentrons.integrations.culsma_os.providers:OpentronsSessionFactory"
 
 [tool.setuptools.packages.find]
 where = ["src"]

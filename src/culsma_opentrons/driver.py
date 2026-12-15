@@ -2,10 +2,10 @@
 from culsma.driver.base import DriverCapabilityResult, DriverResult
 from culsma.driver.framework.capability import CapabilityPolicy
 
-from .contracts import TransferDriver
+from culsma_opentrons.instruments.pipetting.contracts import TransferDriver
 from .binding import OpentronsBindingResolver
 from .models import DriverValidationError
-from .request_mapper import TransferRequestMapper
+from culsma_opentrons.instruments.pipetting.request_mapper import TransferRequestMapper
 
 SETUP_OPS = frozenset({"AllocContainer", "DefineContent", "LoadContent", "AnnotateContent"})
 

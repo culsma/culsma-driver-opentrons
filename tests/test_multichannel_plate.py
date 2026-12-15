@@ -48,13 +48,10 @@ class TestMultichannelPlate:
             assert all(len(r.operation.commands) == 1 and len(r.action_results) == 4 for r in session.backend.receipts)
         finally: session.close()
 
-    @pytest.mark.parametrize("case", ["missing", "reversed", "unequal", "duplicate-id", "tip-budget"])
+    @pytest.mark.parametrize("case", ["duplicate-id", "tip-budget"])
     def test_invalid_plate_rejected_before_actions(self, tmp_path, case):
         session, bindings, intents = PlateBatchFixture().build(tmp_path)
         try:
-            if case == "missing": intents = intents[:-1]
-            if case == "reversed": intents = tuple(reversed(intents))
-            if case == "unequal": intents = (replace(intents[0], aliquots=(replace(intents[0].aliquots[0], volume_uL=10),)),) + intents[1:]
             if case == "duplicate-id": intents = intents[:-1] + (replace(intents[-1], step_id=intents[0].step_id),)
             if case == "tip-budget": session.restore_consumables({"tips": 8})
             with pytest.raises(DriverValidationError): session.prepare_group("plate", intents, bindings)

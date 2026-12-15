@@ -4,6 +4,8 @@ from dataclasses import replace
 from importlib.metadata import version
 from opentrons.simulate import get_protocol_api
 
+from opentrons.protocol_api import ALL, PARTIAL_COLUMN, SINGLE
+from culsma_opentrons.instruments.pipetting.nozzles import pickup_anchor
 from .config import DeckConfiguration
 from .models import (
     TransferActionObservation,
@@ -14,6 +16,18 @@ from .models import (
     DriverValidationError,
     WellAddress,
 )
+
+
+def configure_active_nozzles(pipette, count):
+    if pipette.active_channels == count:
+        return
+    if count == 8:
+        layout = {"style": ALL}
+    elif count == 1:
+        layout = {"style": SINGLE, "start": "H1"}
+    else:
+        layout = {"style": PARTIAL_COLUMN, "start": "H1", "end": "ABCDEFGH"[8 - count] + "1"}
+    pipette.configure_nozzle_layout(**layout, tip_racks=pipette.tip_racks)
 
 
 class OfficialSimulatorBackend:
@@ -57,12 +71,13 @@ class OfficialSimulatorBackend:
         self.receipts: list[TransferReceipt] = []
         self.poisoned = False
         self.module_action_results = []
-        from .modules.interactors import TransferModuleAccessInteractor, TemperatureModuleAccessInteractor
+        from culsma_opentrons.processing.access import TransferModuleAccessInteractor
+        from culsma_opentrons.instruments.temperature.interactors import TemperatureModuleAccessInteractor
         self.module_access = TransferModuleAccessInteractor(self)
         self.temperature_access = TemperatureModuleAccessInteractor(self)
-        from .modules.magnetic_interactors import MagneticTransferAccessInteractor
+        from culsma_opentrons.instruments.magnet.interactors import MagneticTransferAccessInteractor
         self.magnetic_access = MagneticTransferAccessInteractor(self)
-        from .modules.thermocycler_interactors import ThermocyclerAccessInteractor
+        from culsma_opentrons.instruments.thermocycler.interactors import ThermocyclerAccessInteractor
         self.thermocycler_access = ThermocyclerAccessInteractor(self)
         self.magnetic = None
         self.restored_tip_count = 0
@@ -120,14 +135,19 @@ class OfficialSimulatorBackend:
         action_index = 0
         self.module_action_results = []
         try:
+            configure_active_nozzles(self.pipette, operation.active_channels)
             self.module_access.execute(operation)
             self.pipette.flow_rate.aspirate = (operation.policy.aspirate_flow_rate_uL_s
                 if operation.policy.aspirate_flow_rate_uL_s is not None else self.default_flow_rates[0])
             self.pipette.flow_rate.dispense = (operation.policy.dispense_flow_rate_uL_s
                 if operation.policy.dispense_flow_rate_uL_s is not None else self.default_flow_rates[1])
             for command in operation.commands:
+                pickup_args = ()
+                if self.pipette.channels == 8:
+                    used = self.tip_capacity() - self.available_tips()
+                    pickup_args = (pickup_anchor(self.pipette.tip_racks[0], used, operation.active_channels),)
                 calls = (
-                    (self.pipette.pick_up_tip, ()),
+                    (self.pipette.pick_up_tip, pickup_args),
                     (
                         self.pipette.aspirate,
                         (command.volume_uL, self.magnetic_access.aspiration_location(operation, command)),
@@ -204,8 +224,6 @@ class OfficialSimulatorBackend:
                 "DRV_OT_CONSUMPTION_INVALID",
                 "Tip consumption must fit the configured rack",
             )
-        if consumed % self.pipette.channels:
-            raise DriverValidationError("DRV_OT_CONSUMPTION_INVALID", "Restore must use complete nozzle columns")
         if consumed == self.tip_capacity() - self.available_tips():
             return
         if self.protocol.commands():
@@ -214,6 +232,8 @@ class OfficialSimulatorBackend:
             )
         self.restored_tip_count = consumed
         tips = [well for rack in self.pipette.tip_racks for well in rack.wells()]
+        if self.pipette.channels == 8:
+            return  # Explicit pickup_anchor uses the restored prefix.
         self.pipette.starting_tip = tips[consumed] if consumed < len(tips) else None
 
     def build_receipt(
@@ -239,6 +259,7 @@ class OfficialSimulatorBackend:
             },
             {
                 "channels": int(self.pipette.channels),
+                "active_channels": int(self.pipette.active_channels),
                 "min_volume_uL": self.pipette.min_volume,
                 "max_volume_uL": self.pipette.max_volume,
                 "aspirate_flow_rate_uL_s": self.pipette.flow_rate.aspirate,

@@ -187,13 +187,13 @@ class TestThermocyclerModule:
             session.close()
 
     def test_architecture(self):
-        root = Path(__file__).resolve().parents[1] / "src/culsma_opentrons/modules"
-        for name in ("thermal_router_interactors.py", "thermocycler_interactors.py", "incubation_interactors.py", "assembly.py"):
+        root = Path(__file__).resolve().parents[1] / "src/culsma_opentrons"
+        for name in ("processing/thermal_router.py", "instruments/thermocycler/interactors.py", "instruments/heater_shaker/incubation.py", "processing/assembly.py"):
             tree = ast.parse((root / name).read_text())
             assert not any(isinstance(node, ast.FunctionDef) and node.name.startswith("_")
                            and not node.name.startswith("__") for node in ast.walk(tree))
             assert not any(isinstance(node, ast.ImportFrom) and (node.module or "").startswith(("opentrons", "culsma_os")) for node in ast.walk(tree))
-        router = (root / "thermal_router_interactors.py").read_text()
+        router = (root / "processing/thermal_router.py").read_text()
         assert "Mapping[str, TemperatureHoldPort]" in router
         assert "ThermocyclerHoldInteractor" not in router
 
