@@ -53,13 +53,15 @@ class ConfigurationProfileInteractor:
                 diagnostics.append({'code':'PROFILE_CONFIGURATION_INVALID','path':'/','message':str(error)})
             return {'valid':False,'diagnostics':diagnostics,'scope':self.describe()['validation_scope']}
         from opentrons_shared_data.labware import load_definition
+        from .layout.liquid_positions import LiquidPositions
         definitions = {}
         for name,spec,path in [('tiprack',config.tiprack,'/tiprack'), *[(name,spec,'/labware/'+name) for name,spec in config.labware.items()]]:
             try:
                 definitions[name] = load_definition(spec['load_name'],1)
             except (FileNotFoundError,ValueError,KeyError):
                 diagnostics.append({'code':'PROFILE_LABWARE_UNKNOWN','path':path+'/load_name','message':'Labware definition is not installed'})
+        positions = {name: LiquidPositions.kinds(definition) for name, definition in definitions.items()}
         for identity,address in config.bindings.items():
-            if address.labware in definitions and address.well not in definitions[address.labware]['wells']:
-                diagnostics.append({'code':'PROFILE_WELL_UNKNOWN','path':'/bindings/'+identity+'/well','message':'Well is absent from the installed labware definition'})
+            if address.labware in positions and address.well not in positions[address.labware]:
+                diagnostics.append({'code':'PROFILE_WELL_UNKNOWN','path':'/bindings/'+identity+'/well','message':'Address is not a liquid position in the installed labware definition'})
         return {'valid':not diagnostics,'diagnostics':diagnostics,'scope':self.describe()['validation_scope']}

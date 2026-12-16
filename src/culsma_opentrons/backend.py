@@ -3,6 +3,8 @@
 from dataclasses import replace
 from importlib.metadata import version
 from opentrons.simulate import get_protocol_api
+from opentrons.protocol_api.labware import get_labware_definition
+from .layout.liquid_positions import LiquidPositions
 
 from opentrons.protocol_api import ALL, PARTIAL_COLUMN, SINGLE
 from culsma_opentrons.instruments.pipetting.nozzles import pickup_anchor
@@ -49,6 +51,7 @@ class OfficialSimulatorBackend:
             self.module_adapters = {name: self.modules[name].load_adapter(spec["adapter"])
                                     for name, spec in config.modules.items() if "adapter" in spec}
             self.labware = self.load_labware(config, restored_locations)
+            self.liquid_kinds = self.describe_liquid_positions()
             tiprack = self.protocol.load_labware(
                 config.tiprack["load_name"], config.tiprack["slot"]
             )
@@ -97,6 +100,15 @@ class OfficialSimulatorBackend:
             else:
                 labware[name] = self.protocol.load_labware(spec["load_name"], spec["slot"])
         return labware
+
+    def describe_liquid_positions(self):
+        positions = {}
+        for name, item in self.labware.items():
+            namespace, model, version = item.uri.split('/')
+            definition = get_labware_definition(model, namespace, int(version))
+            for well, kind in LiquidPositions.kinds(definition).items():
+                positions[name, well] = kind
+        return positions
 
     def module_for_labware(self, labware):
         if self.config.robot_type != "Flex":

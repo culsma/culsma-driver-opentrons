@@ -28,12 +28,12 @@ class LayoutProfileInteractor:
                  'category': 'module', 'model_field': 'model', 'position_field': 'slot'}],
             'catalogue': [
                 {'id': 'opentrons_24_tuberack_eppendorf_2ml_safelock_snapcap',
-                 'label': '24-position tube rack · Eppendorf 2 mL', 'category': 'labware'},
-                {'id': 'corning_96_wellplate_360ul_flat', 'label': '96-well plate · Corning 360 uL', 'category': 'labware'},
-                {'id': 'nest_96_wellplate_200ul_flat', 'label': '96-well plate · NEST 200 uL', 'category': 'labware'},
-                {'id': 'nest_96_wellplate_2ml_deep', 'label': '96-well deep plate · NEST 2 mL', 'category': 'labware'},
-                {'id': 'nest_96_wellplate_100ul_pcr_full_skirt', 'label': '96-well PCR plate · NEST 100 uL', 'category': 'labware'},
-                {'id': 'nest_12_reservoir_15ml', 'label': '12-channel reservoir · NEST 15 mL', 'category': 'labware'},
+                 'label': '24-position tube rack · Eppendorf 2 mL', 'category': 'labware', 'labware_kind': 'tube'},
+                {'id': 'corning_96_wellplate_360ul_flat', 'label': '96-well plate · Corning 360 uL', 'category': 'labware', 'labware_kind': 'plate'},
+                {'id': 'nest_96_wellplate_200ul_flat', 'label': '96-well plate · NEST 200 uL', 'category': 'labware', 'labware_kind': 'plate'},
+                {'id': 'nest_96_wellplate_2ml_deep', 'label': '96-well deep plate · NEST 2 mL', 'category': 'labware', 'labware_kind': 'plate'},
+                {'id': 'nest_96_wellplate_100ul_pcr_full_skirt', 'label': '96-well PCR plate · NEST 100 uL', 'category': 'labware', 'labware_kind': 'plate'},
+                {'id': 'nest_12_reservoir_15ml', 'label': '12-channel reservoir · NEST 15 mL', 'category': 'labware', 'labware_kind': 'reservoir'},
                 *[{'id': name, 'label': label, 'category': 'tiprack', 'when': {'pipette': pipettes}}
                   for name, label, pipettes in [
                     ('opentrons_96_tiprack_300ul', '96-tip rack · 300 uL', ['p300_single_gen2', 'p300_multi_gen2']),

@@ -41,3 +41,21 @@ def test_reserved_positions_and_module_footprint_are_declared():
     assert next(p for p in raw['variants']['Flex']['positions'] if p['id']=='A3')['accepts'] == []
     thermal = next(c for c in raw['catalogue'] if c['id']=='thermocyclerModuleV2')
     assert thermal['footprints']['7'] == ['7','8','10','11']
+
+
+@pytest.mark.parametrize('model,expected', [
+    ('usascientific_96_wellplate_2.4ml_deep', 'plate'),
+    ('opentrons_24_tuberack_eppendorf_2ml_safelock_snapcap', 'tube'),
+    ('nest_12_reservoir_15ml', 'reservoir'),
+    ('opentrons_96_aluminumblock_nest_wellplate_100ul', 'plate'),
+    ('opentrons_24_aluminumblock_nest_1.5ml_snapcap', 'tube'),
+    ('opentrons_96_tiprack_300ul', None),
+    ('opentrons_96_well_aluminum_block', None),
+])
+def test_liquid_positions_follow_the_loaded_definition(model, expected):
+    from opentrons.protocol_api.labware import get_labware_definition
+    from culsma_opentrons.layout.liquid_positions import LiquidPositions
+
+    definition = get_labware_definition(model)
+    roles = LiquidPositions.kinds(definition)
+    assert roles == ({well: expected for well in definition['wells']} if expected else {})

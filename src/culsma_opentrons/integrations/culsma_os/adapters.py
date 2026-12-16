@@ -29,9 +29,25 @@ class OpentronsSessionAdapter:
 
 
 class OpentronsExecutionAdapter:
-    def __init__(self, session):
+    def __init__(self, session, *, description=None, labware=None):
         self.session = session
+        self.description = description
+        self.labware = labware or {}
         self.transfer_assessor = getattr(session, 'transfer_assessor', None)
+
+    def describe_layout(self):
+        from culsma_os.system.layout.models import LayoutPosition, WorkspaceAddress
+        description = self.description or self.session.describe_session()
+        positions = []
+        for (name, well), capacity in description.capacities.items():
+            spec = self.labware.get(name, {})
+            model = spec.get('load_name')
+            kind = description.liquid_kinds[name, well]
+            kinds = {'plate': ('well',), 'tube': ('tube',), 'reservoir': ('tube',)}[kind]
+            positions.append(LayoutPosition(
+                WorkspaceAddress(name, well), capacity, model, kind, kinds,
+                description.labware_geometries.get(name), spec.get('module', 'deck'), spec.get('slot')))
+        return tuple(positions)
 
     def observe_progress(self, callback):
         from contextlib import nullcontext

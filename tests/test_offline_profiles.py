@@ -85,3 +85,12 @@ def test_profile_navigation_metadata_is_offline_and_detached():
     description['fields'][0]['options'].clear()
     assert profile.describe()['fields'][0]['options'] == ['OT-2', 'Flex']
     assert profile.describe()['template'] == before
+
+
+def test_profile_rejects_tip_rack_wells_as_liquid_addresses():
+    profile = ConfigurationProfileInteractor()
+    raw = profile.describe()['template']
+    raw['labware']['tubes']['load_name'] = raw['tiprack']['load_name']
+    result = profile.validate(raw)
+    assert not result['valid']
+    assert {issue['code'] for issue in result['diagnostics']} == {'PROFILE_WELL_UNKNOWN'}

@@ -71,7 +71,7 @@ class OpentronsSessionFactory:
                     if getattr(description, "feedback_completion_units", None) is not None else None),
             )
             return (
-                OpentronsExecutionAdapter(session),
+                OpentronsExecutionAdapter(session, description=description, labware=configuration.get("labware")),
                 snapshot,
                 description.positions,
                 description.capacities,

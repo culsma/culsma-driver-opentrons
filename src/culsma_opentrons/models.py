@@ -216,6 +216,7 @@ class SimulatorSessionDescription:
     feedback_completion_units: tuple[str, ...] | None = None
     motion_capabilities: dict = field(default_factory=dict)
     transfer_requirements: tuple[str, ...] = ()
+    liquid_kinds: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

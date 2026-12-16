@@ -59,6 +59,7 @@ class SimulatorSession:
 
     def describe_session(self):
         config = self.bindings.config
+        kinds = dict(self.backend.liquid_kinds)
         return SimulatorSessionDescription(
             "opentrons",
             "simulation",
@@ -69,8 +70,7 @@ class SimulatorSession:
             dict(config.bindings),
             {
                 (name, well): self.backend.well(WellAddress(name, well)).max_volume
-                for name in config.labware
-                for well in self.backend.labware[name].wells_by_name()
+                for name, well in kinds
             },
             {
                 name: (len(labware.rows()), len(labware.columns()))
@@ -82,6 +82,7 @@ class SimulatorSession:
             ("operation", "member", "batch", "wave") if self.supports_collective_execution else ("operation", "member"),
             self.motion_capabilities(),
             self.transfers.supported_requirements(),
+            liquid_kinds=kinds,
         )
 
     def motion_capabilities(self):
