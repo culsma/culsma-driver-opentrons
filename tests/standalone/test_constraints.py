@@ -1,11 +1,58 @@
 """Method requirements travel from CULS through preflight to device evidence."""
 import json
+import subprocess
+import sys
+
 import pytest
 from culsma_opentrons.standalone import StandaloneProgramExecutor
 from .conftest import RecordingSessions
 
 
 REQUIREMENTS = 'constraint(ConstraintRequirement.LOW_CARRYOVER, ConstraintRequirement.HIGH_PRECISION)'
+
+
+@pytest.fixture
+def symbolic_scenario(scenario):
+    raw = json.loads(scenario.config_path.read_text())
+    raw["simulation_requirements"] = ["aseptic"]
+    raw["labware_moves"]["entry.s5.b.s0.b.s0"] = raw["labware_moves"].pop("entry.s5.b.s0")
+    scenario.config_path.write_text(json.dumps(raw))
+    path = scenario.input_paths[0]
+    path.write_text(path.read_text().replace(
+        "output << [sample.contents[0]];",
+        "output << [sample.contents[0]] with constraint(ConstraintRequirement.ASEPTIC);"))
+    return scenario
+
+
+def test_standalone_uses_explicit_symbolic_method(symbolic_scenario):
+    scenario = symbolic_scenario
+    result = StandaloneProgramExecutor(RecordingSessions()).execute(scenario)
+    assert result["summary"]["runtime_ok"], result["run"]["diagnostics"]
+    assert result["summary"]["device_preflight_ok"]
+    evidence = json.loads((scenario.artifacts_dir / "opentrons/evidence.json").read_text())
+    transfer = next(r for r in evidence["receipts"] if r["operation_kind"] == "transfer")
+    method, = transfer["constraint_resolution"]
+    assert method["requirement"] == "aseptic"
+    assert method["evidence_scope"] == "symbolic_simulation"
+    assert method["parameters"]["assumption"]
+
+
+def test_cli_records_symbolic_evidence(symbolic_scenario):
+    request = symbolic_scenario
+    result = subprocess.run(
+        [sys.executable, "-m", "culsma", "run", *request.input_paths,
+         "--driver", request.driver_name, "--driver-config", request.config_path,
+         "--artifacts-dir", request.artifacts_dir, "--json"],
+        text=True, capture_output=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["ok"]
+    evidence = json.loads((request.artifacts_dir / "opentrons/evidence.json").read_text())
+    transfer = next(r for r in evidence["receipts"] if r["operation_kind"] == "transfer")
+    method, = transfer["constraint_resolution"]
+    assert method["method_id"] == "symbolic-aseptic"
+    assert method["evidence_scope"] == "symbolic_simulation"
+    assert method["parameters"]["assumption"]
 
 
 def configure_precision(scenario):

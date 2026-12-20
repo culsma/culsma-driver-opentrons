@@ -193,6 +193,10 @@ class TransferConstraintMethodInteractor:
         self.methods = dict(methods) if methods is not None else {
             name: factory(bindings) for name, factory in DEFAULT_METHODS.items()
         }
+        if methods is None:
+            from .simulation import SimulatedTransferMethod
+            for name in SimulatedTransferMethod.parse_requirements(bindings.config.simulation_requirements):
+                self.methods[name] = SimulatedTransferMethod(bindings, name)
 
     def implemented_requirements(self):
         return implemented_requirements(self.methods)

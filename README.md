@@ -4,6 +4,15 @@ Developer design is maintained in the [Culsma design workspace](../culsma-design
 
 This driver connects the Culsma CLI to the Opentrons Python simulator. Pipetting and supported plate movements run through the official simulator. Reference device models supply centrifugation and incubation for the [whole-blood automation benchmark](https://github.com/culsma/culsma/tree/v1.0.11/benchmarks/automation/whole-blood-lps-rbc). The benchmark records simulated actions and device feedback. Use this distribution for software simulation.
 
+For language and OS workflow verification, deck configuration can opt into
+`"simulation_requirements": ["spread", "aseptic"]`. These symbolic models assume
+surface distribution and aseptic handling. They do not predict coverage,
+contamination, sterility or biological outcomes. Receipts record each assumption,
+the model revision and `evidence_scope="symbolic_simulation"`. The official
+simulator still checks the underlying liquid transfer and module operations.
+Both standalone and OS execution use the configured models. Omitting the option
+preserves the original device capability checks. Unknown model names are rejected.
+
 The repository is named `culsma-driver-opentrons`. The Python distribution used for the benchmark is `culsma-opentrons-simulator` 0.1.0 and its CLI driver name is `opentrons-simulator`.
 
 ## Install and test

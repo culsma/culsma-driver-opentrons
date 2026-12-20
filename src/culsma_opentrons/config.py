@@ -25,9 +25,14 @@ class DeckConfiguration:
     labware_moves: dict = field(default_factory=dict)
     reference_devices: dict[str, ReferenceCentrifugeConfiguration] = field(default_factory=dict)
     reference_environments: dict = field(default_factory=dict)
+    simulation_requirements: tuple[str, ...] = ()
 
     def snapshot(self) -> dict:
         value=asdict(self)
+        if self.simulation_requirements:
+            value["simulation_requirements"] = list(self.simulation_requirements)
+        else:
+            value.pop("simulation_requirements")
         if value["transfer_policy"].get("precision_method") is None:
             value["transfer_policy"].pop("precision_method", None)
         if not self.modules:value.pop("modules")
@@ -50,8 +55,10 @@ class DeckConfiguration:
             if selection != {'mode': 'simulation', 'simulator': 'opentrons'}:
                 raise ValueError('EXECUTION_IMPLEMENTATION_UNSUPPORTED')
         required = {"robot_type", "api_level", "pipette", "mount", "tiprack", "labware", "bindings"}
-        if not isinstance(raw, dict) or not required <= set(raw) or set(raw) - required - {"transfer_policy", "schema_version", "modules", "labware_moves", "reference_devices", "reference_environments"}:
+        if not isinstance(raw, dict) or not required <= set(raw) or set(raw) - required - {"transfer_policy", "schema_version", "modules", "labware_moves", "reference_devices", "reference_environments", "simulation_requirements"}:
             raise ValueError(f"Deck keys must be {sorted(required)}")
+        from .instruments.pipetting.simulation import SimulatedTransferMethod
+        simulation_requirements = SimulatedTransferMethod.parse_requirements(raw.get("simulation_requirements", ()))
         schema = raw.get("schema_version", 1)
         if type(schema) is not int or schema not in {1, 2} or (schema == 1 and "reference_devices" in raw):
             raise ValueError("Reference devices require schema_version 2")
@@ -114,7 +121,7 @@ class DeckConfiguration:
         allowed_locations = motion.destinations(motion.docks(modules, labware, reference_devices), reference_devices)
         if any(not isinstance(name, str) or not name or not set(p.locations) <= allowed_locations for name, p in environments.items()):
             raise ValueError('Invalid reference environment location')
-        return cls(raw["robot_type"], raw["api_level"], raw["pipette"], raw["mount"], tiprack, labware, bindings, policy, schema_version=schema, modules=modules, labware_moves=moves, reference_devices=reference_devices, reference_environments=environments)
+        return cls(raw["robot_type"], raw["api_level"], raw["pipette"], raw["mount"], tiprack, labware, bindings, policy, schema_version=schema, modules=modules, labware_moves=moves, reference_devices=reference_devices, reference_environments=environments, simulation_requirements=simulation_requirements)
 
 
 def validate_labware_spec(spec: Any, robot_type="OT-2") -> dict[str, str]:

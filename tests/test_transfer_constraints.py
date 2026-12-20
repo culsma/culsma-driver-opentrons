@@ -31,6 +31,44 @@ class ConstraintFixture:
 
 
 class TestConstraintMethods:
+    def test_explicit_symbolic_models_record_assumptions(self, config, tmp_path, monkeypatch):
+        session, intent, bindings = ConstraintFixture().build(
+            config, tmp_path, lambda raw: raw.update(simulation_requirements=["spread", "aseptic"]))
+        try:
+            assert {"spread", "aseptic"} <= set(session.transfers.supported_requirements())
+            intent = replace(intent, requirements=("spread", "aseptic"))
+            prepared = session.prepare_transfer(intent, bindings)
+            described = session.describe_transfer(prepared)
+            receipt = session.execute_transfer(prepared)
+            assert receipt.outcome == "completed"
+            models = receipt.payload["constraint_resolution"]
+            assert models == described["constraint_resolution"]
+            assert [r["method_id"] for r in models] == ["symbolic-spread", "symbolic-aseptic"]
+            assert all(r["evidence_scope"] == "symbolic_simulation" for r in models)
+            assert all(r["parameters"]["assumption"] for r in models)
+            assert session.backend.available_tips() == 95
+            monkeypatch.setattr(session.backend.protocol, "is_simulating", lambda: False)
+            assert "spread" not in session.transfers.supported_requirements()
+            before = list(session.backend.protocol.commands())
+            with pytest.raises(DriverValidationError, match="No configured method"):
+                session.prepare_transfer(replace(intent, step_id="physical"), bindings)
+            assert session.backend.protocol.commands() == before
+        finally:
+            session.close()
+
+    @pytest.mark.parametrize("value", ["spread", ["unknown"], ["spread", "spread"], [1], None, {}])
+    def test_symbolic_configuration_rejects_undefined_models(self, config, value):
+        with pytest.raises(ValueError, match="simulation_requirements"):
+            DeckConfiguration.from_dict({**config.snapshot(), "simulation_requirements": value})
+
+    def test_symbolic_configuration_survives_reload(self, config):
+        assert "simulation_requirements" not in config.snapshot()
+        configured = DeckConfiguration.from_dict({
+            **config.snapshot(), "simulation_requirements": ["spread", "aseptic"]})
+        restored = DeckConfiguration.from_dict(json.loads(json.dumps(configured.snapshot())))
+        assert restored == configured
+        assert restored.fingerprint() == configured.fingerprint() != config.fingerprint()
+
     def test_methods_apply_and_plain_transfer_resets_flow(self, config, tmp_path, monkeypatch):
         session,intent,bindings = ConstraintFixture().build(config,tmp_path)
         observed = [];pipette=session.backend.pipette;aspirate=pipette.aspirate
