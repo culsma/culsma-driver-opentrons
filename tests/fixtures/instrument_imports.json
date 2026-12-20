@@ -26,7 +26,6 @@
     "volume_in_uL": "culsma_opentrons.instruments.pipetting.translator"
   },
   "culsma_opentrons.request_mapper": {
-    "CapabilityPolicy": "culsma_opentrons.instruments.pipetting.request_mapper",
     "DriverValidationError": "culsma_opentrons.instruments.pipetting.request_mapper",
     "OpentronsBindingResolver": "culsma_opentrons.instruments.pipetting.request_mapper",
     "PlanStep": "culsma_opentrons.instruments.pipetting.request_mapper",

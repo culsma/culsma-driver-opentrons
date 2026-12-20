@@ -236,8 +236,8 @@ class SimulatorSession:
             raise DriverValidationError(
                 "DRV_OT_GATE_UNSUPPORTED", "Transfer requirements are unsupported"
             )
-        if any(r not in self.transfers.supported_requirements() for r in intent.requirements):
-            raise DriverValidationError("DRV_OT_CONSTRAINT_METHOD", "No configured method for requested transfer constraint")
+        if intent.requirements:
+            self.transfers.constraints.require_available(intent.requirements)
         positions = self.bindings.addresses
         try:
             target = ContainerHandle(intent.target.container_id)

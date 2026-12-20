@@ -116,7 +116,10 @@ def test_partial_failure_evidence(failed_aspirate, returned, monkeypatch):
         result = run(plan,driver,state)
         assert not result.ok
         assert sorted(c['volume_uL'] for c in state.artifacts['material_state']['containers'].values()) == [0,200,300]
-        payload = next(e.payload['driver_payload'] for e in result.events if e.kind == 'STEP_FAILED')
+        event = next(e for e in result.events if e.kind == 'STEP_WAITING')
+        assert event.payload['driver_status'] == 'unknown'
+        assert event.payload['driver_error']['retryable'] is False
+        payload = event.payload['driver_payload']
         assert payload['retry_safe'] is False
         assert payload['operation_ok'] is False
         statuses = [a['status'] for a in payload['action_results']]

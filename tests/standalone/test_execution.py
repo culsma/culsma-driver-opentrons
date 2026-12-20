@@ -79,9 +79,11 @@ def test_device_fault_stops_and_does_not_commit_current_material(scenario, monke
     monkeypatch.setattr(OfficialSimulatorBackend, 'run_prepared', fail_transfer)
     result = StandaloneProgramExecutor().execute(scenario)
     assert not result['summary']['runtime_ok']
-    failed = [h for h in result['run']['state']['history'] if h['status'] == 'failed']
-    assert failed[0]['step_id'] == 'entry.s5.b.s0'
-    failure = next(e for e in result['run']['events'] if e['kind'] == 'STEP_FAILED')
+    waiting = [h for h in result['run']['state']['history'] if h['status'] == 'waiting']
+    assert waiting[0]['step_id'] == 'entry.s5.b.s0'
+    failure = next(e for e in result['run']['events'] if e['kind'] == 'STEP_WAITING')
+    assert failure['payload']['driver_status'] == 'unknown'
+    assert failure['payload']['driver_error']['retryable'] is False
     assert failure['payload']['driver_payload']['retry_safe'] is False
     containers = result['run']['state']['artifacts']['material_state']['containers']
     assert sorted(c['volume_uL'] for c in containers.values()) == [0, 100]
@@ -102,7 +104,8 @@ def test_first_effect_failure_prevents_later_device_actions(scenario, monkeypatc
     assert not result['summary']['runtime_ok']
     assert calls == ['entry.s2']
     assert not sessions.created[0].motion.receipts
-    assert result['run']['state']['step_status']['entry.s3'] == 'skipped'
-    fault = next(e for e in result['run']['events'] if e['kind'] == 'STEP_FAILED')['payload']['driver_payload']['faults'][0]
+    assert result['run']['state']['step_status']['entry.s2'] == 'waiting'
+    assert result['run']['state']['step_status']['entry.s3'] == 'pending'
+    fault = next(e for e in result['run']['events'] if e['kind'] == 'STEP_WAITING')['payload']['driver_payload']['faults'][0]
     assert fault['operation_id'] == 'entry.s2'
     assert fault['native_details']['message'] == 'injected SDK failure'

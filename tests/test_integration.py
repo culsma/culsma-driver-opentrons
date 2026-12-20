@@ -82,7 +82,11 @@ def test_failure_does_not_commit(config, backend, monkeypatch):
     monkeypatch.setattr(backend.pipette, "aspirate", fail)
     result, _ = run_with_backend(config, backend)
     assert not result.ok
-    assert "RT_DRIVER_ERROR" in [d.code for d in result.diagnostics]
+    event = next(e for e in result.events if e.kind == "STEP_WAITING")
+    assert event.payload["driver_status"] == "unknown"
+    assert event.payload["driver_error"]["retryable"] is False
+    assert result.awaiting_host is None
+    assert "RT_DRIVER_UNCONFIRMED" in [d.code for d in result.diagnostics]
     containers = result.state.artifacts["material_state"]["containers"]
     assert sorted(c["volume_uL"] for c in containers.values()) == [0, 200]
     assert not backend.receipts
@@ -146,3 +150,24 @@ def test_tip_exhaustion(config, backend):
     assert faults[0]['source']=='simulation' and faults[0]['execution_state']=='unknown'
     assert faults[0]['native_details']['code']=='OutOfTipsError'
     assert backend.poisoned
+
+
+@pytest.mark.parametrize('constraint', [
+    {'requirements': 'low_carryover'}, {'requirements': [False]}, {'options': []},
+    {'requirement_types': []}, None,
+])
+def test_malformed_constraint_is_rejected_without_mapping(config, backend, constraint):
+    driver = build_driver(OpentronsBindingResolver(init_state(plan()), config, backend))
+    step = PlanStep("bad", "Mutation", gate={"constraint": constraint})
+    assert driver.check(step).code == 'DRV_OT_GATE_UNSUPPORTED'
+    assert not backend.protocol.commands()
+
+
+def test_direct_checks_preserve_unsupported_fields(config, backend):
+    driver = build_driver(OpentronsBindingResolver(init_state(plan()), config, backend))
+    step = PlanStep("bad", "Mutation", gate={"constraint": {"requirements": ["high_precision"]}})
+    assert driver.check(step).unsupported_requirements == ("high_precision",)
+    step = PlanStep("bad", "Mutation", gate={"constraint": {"options": {"extra": 1}}})
+    assert driver.check(step).unsupported_constraint_options == ("extra",)
+    step = PlanStep("bad", "Mutation", gate={"env_layers": [{"env": {"medium": "unknown"}}]})
+    assert driver.check(step).unsupported_requirements == ("medium",)

@@ -29,6 +29,7 @@ class StandaloneProgramExecutor:
         if marker.exists():
             raise ValueError('DRV_OT_RUN_EXISTS: use a new artifact directory; automatic resume is unsupported')
         sessions = []
+        evidence = {}
         grouped_ids = set()
 
         @contextmanager
@@ -38,7 +39,11 @@ class StandaloneProgramExecutor:
             sessions.append(session)
             grouped_ids.update(member.step_id for protocol in plan.plans for group in protocol.steps
                                if group.op == "MutationGroup" for member in PlanStepTree.children(group))
-            yield StandaloneDriver(state, config, session, preflight=True, grouped_ids=grouped_ids)
+            driver = StandaloneDriver(config, session, preflight=True, grouped_ids=grouped_ids)
+            try:
+                yield driver
+            finally:
+                evidence.update(driver.execution_evidence())
 
         @contextmanager
         def execution_factory(plan, state):
@@ -46,11 +51,12 @@ class StandaloneProgramExecutor:
             # Exclusive creation prevents accidental replay of an interrupted run.
             with marker.open('x') as stream:
                 json.dump({'mode': 'simulation', 'configuration_revision': config.fingerprint()}, stream)
-            driver = StandaloneDriver(state, config, sessions[0], grouped_ids=grouped_ids)
+            driver = StandaloneDriver(config, sessions[0], grouped_ids=grouped_ids)
             try:
                 yield driver
             finally:
-                (device_dir / 'evidence.json').write_text(json.dumps(state.artifacts['device_execution'], indent=2))
+                evidence.update(driver.execution_evidence())
+                (device_dir / 'evidence.json').write_text(json.dumps(evidence, indent=2))
 
         options = dict(input_paths=list(request.input_paths), fail_ops=set(request.fail_ops),
                        material_state_path=request.material_state_path, inventory_check=request.inventory_check,
@@ -60,8 +66,12 @@ class StandaloneProgramExecutor:
             if not preview['summary']['runtime_ok']:
                 preview['summary']['device_preflight_ok'] = False
                 preview['summary']['device_execution_started'] = False
+                if evidence and preview.get('run'):
+                    preview['run']['state']['artifacts']['device_execution'] = evidence
                 return preview
             result = execute_pipeline(**options, driver_factory=execution_factory)
+            # Retain the CLI report format without giving the driver the live language state.
+            result['run']['state']['artifacts']['device_execution'] = evidence
             result['summary'].update(device_preflight_ok=True, device_execution_started=True)
             return result
         finally:

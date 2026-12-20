@@ -191,21 +191,27 @@ class TransferConstraintMethodInteractor:
     def __init__(self, bindings, methods: Mapping[str, TransferConstraintMethodPort] | None = None):
         self.bindings = bindings
         self.methods = dict(methods) if methods is not None else {
-            'low_carryover': LowCarryoverMethodInteractor(bindings),
-            'high_precision': PrecisionTransferMethodInteractor(bindings),
-            'aseptic': AsepticTransferMethodInteractor(bindings),
-            'spread': FixedPositionSpreadFallbackInteractor(bindings),
+            name: factory(bindings) for name, factory in DEFAULT_METHODS.items()
         }
 
+    def implemented_requirements(self):
+        return implemented_requirements(self.methods)
+
     def capabilities(self):
-        return tuple(name for name, method in self.methods.items() if method.available())
+        return tuple(name for name in self.implemented_requirements() if self.methods[name].available())
+
+    def require_available(self, requirements):
+        for name in requirements:
+            method = self.methods.get(name)
+            if method is None or not method.available():
+                raise DriverValidationError('DRV_OT_CONSTRAINT_METHOD', f'No configured method for {name}')
 
     def resolve(self, requirements, commands):
+        requirements = tuple(dict.fromkeys(requirements))
+        self.require_available(requirements)
         policy = self.bindings.config.transfer_policy
-        if any(req not in self.capabilities() for req in requirements):
-            raise DriverValidationError('DRV_OT_CONSTRAINT_METHOD', 'No configured method for requested transfer constraint')
         resolutions = []
-        for requirement in dict.fromkeys(requirements):
+        for requirement in requirements:
             policy, resolution = self.methods[requirement].apply(policy, commands)
             if resolution.requirement != requirement:
                 raise DriverValidationError('DRV_OT_CONSTRAINT_METHOD', 'Method resolution does not match requirement')
@@ -228,13 +234,17 @@ class LowCarryoverMethodInteractor:
 
 
 class AsepticTransferMethodInteractor(LowCarryoverMethodInteractor):
+    status = 'partial'
+
     def apply(self, policy, commands):
         policy, resolution = super().apply(policy, commands)
-        return policy, replace(resolution, requirement='aseptic', status='partial',
+        return policy, replace(resolution, requirement='aseptic', status=self.status,
             limitation='Fresh tips reduce carryover. Sterility is unverified.')
 
 
 class FixedPositionSpreadFallbackInteractor:
+    status = 'unmet'
+
     def __init__(self, bindings):
         self.bindings = bindings
 
@@ -245,7 +255,7 @@ class FixedPositionSpreadFallbackInteractor:
         from culsma_opentrons.models import AppliedTransferConstraint
         return policy, AppliedTransferConstraint(
             'spread', 'dispense-at-configured-location', '1', (),
-            status='unmet', limitation='Liquid is dispensed at the configured location. No surface spreading is performed.',
+            status=self.status, limitation='Liquid is dispensed at the configured location. No surface spreading is performed.',
         )
 
 
@@ -279,3 +289,16 @@ class PrecisionTransferMethodInteractor:
         return policy, AppliedTransferConstraint('high_precision', method.method_id, method.revision,
             tuple((k, getattr(method,k)) for k in ('pipette','minimum_volume_uL','maximum_volume_uL',
                 'aspirate_flow_rate_uL_s','dispense_flow_rate_uL_s')))
+
+
+DEFAULT_METHODS = {
+    'low_carryover': LowCarryoverMethodInteractor,
+    'high_precision': PrecisionTransferMethodInteractor,
+    'aseptic': AsepticTransferMethodInteractor,
+    'spread': FixedPositionSpreadFallbackInteractor,
+}
+
+
+def implemented_requirements(methods=DEFAULT_METHODS):
+    """Exclude methods that can only report a partial or unmet requirement."""
+    return tuple(name for name, method in methods.items() if getattr(method, "status", None) is None)

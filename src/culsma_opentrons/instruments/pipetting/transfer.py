@@ -1,6 +1,6 @@
 """Prepare and consume transfer plans; the device port only runs prepared operations."""
 from uuid import uuid4
-from culsma.driver.base import DriverCapabilityResult
+from culsma.driver.interface import DriverCapabilityResult
 from culsma_opentrons.instruments.pipetting.contracts import TransferExecutor, TransferOperationTranslator
 from culsma_opentrons.models import DriverValidationError, PreparedTransfer, TransferFailure, TransferReceipt, TransferRequest
 
@@ -10,6 +10,10 @@ class OpentronsTransferDriver:
         self.translator = translator
         self.executor = executor
         self.preparations: dict[str, PreparedTransfer] = {}
+
+    @property
+    def constraints(self):
+        return self.translator.constraints
 
     def supported_requirements(self):
         return self.translator.supported_requirements()

@@ -28,8 +28,9 @@ class PipetteMixRequest:
 
 
 class PipetteMixInteractor:
-    def __init__(self, bindings):
+    def __init__(self, bindings, *, constraints=None):
         self.bindings = bindings
+        self.constraints = constraints if constraints is not None else TransferConstraintMethodInteractor(bindings)
         self.preparations = {}
 
     def validate(self, request):
@@ -46,7 +47,7 @@ class PipetteMixInteractor:
         self.validate(request)
         command = TransferCommand(request.step_id, request.target, request.target, request.address,
             request.address, request.volume_uL, request.step_id + '/mix', request.step_id + '/mix/0')
-        policy, resolutions = TransferConstraintMethodInteractor(self.bindings).resolve(request.requirements, [command])
+        policy, resolutions = self.constraints.resolve(request.requirements, [command])
         operation = TransferOperation(request.step_id, (command,), policy, request.span, None, resolutions)
         self.bindings.backend.module_access.validate(operation)
         token = str(uuid4())

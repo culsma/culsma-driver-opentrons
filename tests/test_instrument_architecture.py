@@ -48,6 +48,7 @@ def test_implementation_never_imports_compatibility_or_host_layers():
             elif isinstance(node, ast.Import):
                 imports = [a.name for a in node.names]
             for name in imports:
+                assert not name.startswith("culsma.driver.framework"), (path, name)
                 assert name not in COMPATIBILITY, (path, name)
                 if 'integrations' not in relative:
                     assert not name.startswith(('culsma_os', 'culsma_opentrons.integrations')), (path, name)

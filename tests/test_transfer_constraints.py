@@ -39,7 +39,7 @@ class TestConstraintMethods:
             return aspirate(*args,**kwargs)
         monkeypatch.setattr(pipette,'aspirate',observe)
         try:
-            assert session.describe_session().transfer_requirements == ('low_carryover','high_precision','aseptic','spread')
+            assert session.describe_session().transfer_requirements == ('low_carryover','high_precision')
             prepared=session.prepare_transfer(replace(intent,aliquots=(replace(intent.aliquots[0],volume_uL=25),)),bindings)
             assert not session.backend.protocol.commands()
             desc=session.describe_transfer(prepared)
@@ -121,3 +121,51 @@ class TestConstraintMethods:
     def test_invalid_method_configuration(self, config,key,value):
         raw=ConstraintFixture().raw(config);raw['transfer_policy']['precision_method'][key]=value
         with pytest.raises(ValueError):DeckConfiguration.from_dict(raw)
+
+
+def test_resolution_checks_only_requested_methods(config, tmp_path, monkeypatch):
+    session, intent, bindings = ConstraintFixture().build(config, tmp_path)
+    try:
+        methods = session.transfers.constraints.methods
+        def unexpected_check():
+            pytest.fail('A different method was queried during resolution')
+
+        monkeypatch.setattr(methods['high_precision'], 'available', unexpected_check)
+        request = replace(intent, requirements=('low_carryover',))
+        prepared = session.prepare_transfer(request, bindings)
+        assert prepared.operation.constraint_resolution[0].requirement == 'low_carryover'
+        assert not session.backend.protocol.commands()
+    finally:
+        session.close()
+
+
+def test_host_adapter_rechecks_incomplete_methods(config, tmp_path):
+    pytest.importorskip('culsma_os')
+    from culsma_os.driver_framework.models import DevicePreparationError
+    from culsma_os.system.layout.models import SpaceBinding, ResolvedContainerRef as HostRef
+    from culsma_os.transfer_engine.models import TransferIntent as HostIntent, TransferAliquot as HostAliquot
+    from culsma_opentrons.integrations.culsma_os.adapters import OpentronsExecutionAdapter
+    session, source, bindings = ConstraintFixture().build(config, tmp_path)
+    try:
+        adapter = OpentronsExecutionAdapter(session)
+        capacities = session.describe_session().capacities
+        locations = tuple(SpaceBinding(HostRef(b.reference.container_id), b.address.labware, b.address.well,
+                                       capacities[b.address.labware, b.address.well], b.reference.container_id)
+                          for b in bindings)
+        intent = HostIntent(source.step_id, HostRef(source.target.container_id),
+                            tuple(HostAliquot(HostRef(a.source.container_id), a.volume_uL) for a in source.aliquots),
+                            requirements=source.requirements)
+        prepared = adapter.prepare(intent, locations)
+        assert tuple(r.requirement for r in prepared.operation.constraint_resolution) == intent.requirements
+        for name in ('aseptic', 'spread'):
+            unsupported = replace(intent, step_id='unsupported', requirements=(name,))
+            assert OpentronsExecutionAdapter.convert_intent(unsupported).requirements == (name,)
+            with pytest.raises(DevicePreparationError) as error:
+                adapter.prepare(unsupported, locations)
+            assert error.value.code == 'DRV_OT_CONSTRAINT_METHOD'
+            with pytest.raises(DevicePreparationError) as group_error:
+                adapter.prepare_group('group', (intent, unsupported), locations)
+            assert group_error.value.code == 'DRV_OT_CONSTRAINT_METHOD'
+        assert not session.backend.protocol.commands()
+    finally:
+        session.close()

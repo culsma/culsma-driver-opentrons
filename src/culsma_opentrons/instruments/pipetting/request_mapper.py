@@ -1,6 +1,6 @@
 """Map one runtime-ready Mutation into a typed transfer request without actions."""
 from culsma.pipeline.plan_nodes import PlanStep
-from culsma.driver.framework.capability import CapabilityPolicy
+from culsma_opentrons.support import require_plain_step
 from culsma_opentrons.binding import OpentronsBindingResolver
 from culsma_opentrons.models import DriverValidationError, TransferAliquot, TransferRequest
 from culsma_opentrons.instruments.pipetting.translator import volume_in_uL
@@ -12,15 +12,7 @@ class TransferRequestMapper:
     def from_step(self, step: PlanStep) -> TransferRequest:
         if step.op != "Mutation":
             raise DriverValidationError("DRV_OT_OP_UNSUPPORTED", "Transfer mapping requires Mutation")
-        capability = CapabilityPolicy(set(), set()).evaluate(step)
-        if not capability.ok:
-            raise DriverValidationError(capability.code, "Unsupported transfer requirements or options")
-        gate = step.gate or {}
-        constraint = gate.get("constraint", {})
-        if constraint.get("requirement_types"):
-            raise DriverValidationError("DRV_REQ_TYPE_UNSUPPORTED", "No transfer requirement types are supported")
-        if set(constraint) - {"requirements", "options", "requirement_types"} or any(key in gate for key in ("env", "env_targets")):
-            raise DriverValidationError("DRV_OT_GATE_UNSUPPORTED", "Unconsumed transfer gate")
+        require_plain_step(step)
         if set(step.args) - {"target", "sources", "_runtime_material_resolution"}:
             raise DriverValidationError("DRV_OT_ARGS_UNSUPPORTED", "Unconsumed mutation arguments")
         sources = step.args.get("sources")

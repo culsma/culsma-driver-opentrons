@@ -1,7 +1,8 @@
 """Translate resolved core steps; the core remains the material authority."""
 from dataclasses import dataclass
-from culsma.driver.framework.capability import CapabilityPolicy
-from culsma.runtime.material.compute import MaterialCompute
+from ..support import read_requirements, UnsupportedGate
+from ..instruments.pipetting.interactors import implemented_requirements
+from culsma.driver.interface import DriverStepProposal
 from culsma.runtime.material.refs import MaterialRefResolver
 from culsma.runtime.material.args import arg_call, arg_quantity, call_arg_value
 from ..models import DriverValidationError, SimulatorBinding, ContainerHandle
@@ -45,36 +46,30 @@ def environment_request(step, *, hold=False):
         quantity(env['co2'], {'%': 1}) if 'co2' in env else None)
 
 
-def method_requirements(step):
-    """Accept implemented pipetting methods without dropping other constraints."""
-    constraint = (step.gate or {}).get('constraint', {})
-    if (not isinstance(constraint, dict)
-            or set(constraint) - {'requirements', 'options', 'requirement_types'}
-            or constraint.get('requirement_types')
-            or not isinstance(constraint.get('options', {}), dict)):
-        raise DriverValidationError('DRV_OT_REQUIREMENT_UNSUPPORTED', 'Unsupported constraint structure or requirement type')
-    requirements = constraint.get('requirements', [])
-    if not isinstance(requirements, list) or any(not isinstance(value, str) or not value for value in requirements):
-        raise DriverValidationError('DRV_OT_REQUIREMENT_UNSUPPORTED', 'Constraint requirements must be named values')
-    supported = {'low_carryover', 'high_precision'} if step.op == 'Mutation' else set()
-    capability = CapabilityPolicy(supported, set()).evaluate(step)
-    if not capability.ok:
-        unsupported = (*capability.unsupported_requirements, *capability.unsupported_constraint_options)
+def method_requirements(step, constraints=None):
+    """Decode once. Availability and per-command checks belong to the session."""
+    try:
+        requirements = read_requirements(step)
+    except UnsupportedGate as error:
+        raise DriverValidationError('DRV_OT_REQUIREMENT_UNSUPPORTED', str(error)) from error
+    if not requirements:
+        return ()
+    methods = implemented_requirements() if constraints is None else constraints.implemented_requirements()
+    unsupported = [name for name in requirements if step.op != 'Mutation' or name not in methods]
+    if unsupported:
         raise DriverValidationError('DRV_OT_REQUIREMENT_UNSUPPORTED',
-            f'Unsupported requirements or options for {step.op}: {", ".join(unsupported)}')
-    return tuple(dict.fromkeys(requirements))
+            f'Unsupported requirements for {step.op}: {", ".join(unsupported)}')
+    return requirements
 
 
 class ProgramOperationMapper:
     setup_ops = frozenset({'AllocContainer', 'DefineContent', 'LoadContent'})
 
-    def __init__(self, config, state):
-        self.config, self.state = config, state
-        self.compute = MaterialCompute()
-
-    @property
-    def material(self):
-        return self.state.artifacts.get('material_state', {'containers': {}})
+    def __init__(self, config, proposal: DriverStepProposal, *, constraints=None):
+        self.constraints = constraints
+        self.config = config
+        self.proposal = proposal
+        self.material = proposal.before_material_state
 
     def bindings(self, material=None):
         result = []
@@ -122,10 +117,12 @@ class ProgramOperationMapper:
                                     quantity(env['thermal'], {'C': 1}) if 'thermal' in env else None)
         return MappedOperation('processing', request, bindings, targets=targets)
 
-    def map(self, step):
-        method_requirements(step)
-        result = self.compute.apply_step(step, self.material)
-        if not result.ok:
+    def map(self):
+        step = self.proposal.driver_step
+        if step.op != "Mutation":
+            method_requirements(step, self.constraints)
+        result = self.proposal.material_result
+        if result is None or not result.ok:
             raise DriverValidationError('DRV_OT_MATERIAL_INVALID', 'Core material resolution failed')
         if step.op in self.setup_ops:
             if (step.gate or {}).get('env'):
@@ -168,7 +165,7 @@ class ProgramOperationMapper:
         raise DriverValidationError('DRV_OT_OP_UNSUPPORTED', f'Unsupported standalone operation: {step.op}')
 
     def mutation(self, step, delta, bindings):
-        requirements = method_requirements(step)
+        requirements = method_requirements(step, self.constraints)
         sources = delta.get('sources', [])
         target = delta.get('target')
         if not sources or target is None:

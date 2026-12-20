@@ -208,3 +208,12 @@ def test_execution_requires_preparation_and_check_does_not_issue_one(backend):
     with pytest.raises(DriverValidationError, match='requires PreparedTransfer'):
         driver.transfers.execute_transfer(request)
     assert not backend.protocol.commands()
+
+
+def test_direct_execution_maps_a_step_once(backend, monkeypatch):
+    from unittest.mock import Mock
+    driver, step = prepare_fixture('multi-source', backend)
+    mapper = Mock(wraps=driver.mapper.from_step)
+    monkeypatch.setattr(driver.mapper, 'from_step', mapper)
+    assert driver.execute(step).ok
+    mapper.assert_called_once_with(step)

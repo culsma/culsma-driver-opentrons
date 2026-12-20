@@ -1,9 +1,18 @@
 """Detailed transfer contracts, independent of raw PlanStep representation."""
 from typing import Protocol
-from culsma.driver.base import DriverCapabilityResult
+from culsma.driver.interface import DriverCapabilityResult
 from culsma_opentrons.models import PreparedTransfer, TransferFailure, TransferOperation, TransferReceipt, TransferRequest
 
+
+class TransferConstraintResolver(Protocol):
+    def require_available(self, requirements) -> None: ...
+    def resolve(self, requirements, commands): ...
+    def implemented_requirements(self) -> tuple[str, ...]: ...
+
+
 class TransferOperationTranslator(Protocol):
+    constraints: TransferConstraintResolver
+
     def supported_requirements(self) -> tuple[str, ...]: ...
 
     def prepare_transfer(self, request: TransferRequest) -> TransferOperation:
@@ -24,6 +33,9 @@ class TransferExecutor(Protocol):
         ...
 
 class TransferDriver(Protocol):
+    @property
+    def constraints(self) -> TransferConstraintResolver: ...
+
     def supported_requirements(self) -> tuple[str, ...]: ...
 
     def check_transfer(self, request: TransferRequest) -> DriverCapabilityResult:

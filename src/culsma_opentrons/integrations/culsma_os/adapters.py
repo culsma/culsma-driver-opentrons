@@ -56,6 +56,7 @@ class OpentronsExecutionAdapter:
 
     def prepare(self, intent, bindings):
         try:
+            self.check_requirements(intent.requirements)
             if isinstance(intent, CentrifugeSupernatantTransferIntent):
                 return self.session.prepare_centrifuge_supernatant(
                     self.convert_intent(intent), self.convert_bindings(bindings), intent.producer_step_id,
@@ -79,7 +80,15 @@ class OpentronsExecutionAdapter:
         except DriverValidationError as error:
             raise DevicePreparationError(error.code, str(error)) from error
 
-    def convert_intent(self, intent):
+    def check_requirements(self, requirements):
+        if not requirements:
+            return
+        supported = self.session.transfers.constraints.implemented_requirements()
+        if any(name not in supported for name in requirements):
+            raise DriverValidationError("DRV_OT_CONSTRAINT_METHOD", "Requested transfer method is not supported")
+
+    @staticmethod
+    def convert_intent(intent):
         from culsma_os.device_manager.instruments.pipetting.models import PipetteMixIntent
         intent_type = TransferIntent
         if isinstance(intent, PipetteMixIntent):
@@ -232,8 +241,11 @@ class OpentronsExecutionAdapter:
 
     def prepare_group(self, group_id, intents, bindings):
         try:
+            intents = tuple(intents)
             if any(isinstance(i, (CentrifugeFractionTransferIntent, MagneticFlowthroughTransferIntent)) for i in intents):
                 raise DevicePreparationError("OPENTRONS_GROUP_SELECTION_UNSUPPORTED", "Selected fractions require their producer-specific preparation")
+            for intent in intents:
+                self.check_requirements(intent.requirements)
             return self.session.prepare_group(group_id, tuple(self.convert_intent(i) for i in intents),
                 tuple(SimulatorBinding(ResolvedContainerRef(b.reference.container_id),
                                        WellAddress(b.labware, b.well)) for b in bindings))
