@@ -17,16 +17,18 @@ The repository is named `culsma-driver-opentrons`. The Python distribution used 
 
 ## Install and test
 
-From this checkout, create a Python 3.11 environment and install the Culsma core used for the automation evaluation and the driver with its test dependencies.
+For 0.1.1rc4, set `WHEELS` to the directory containing the Culsma 1.0.13rc1
+wheel. The OS candidate is 0.2.4rc8. Standalone tests use a separate environment.
 
 ```sh
 python3.11 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'culsma==1.0.11' 'lark==1.3.1' '.[dev]'
+python -m pip install "$WHEELS/culsma-1.0.13rc1-py3-none-any.whl" 'lark==1.3.1' '.[dev]'
+python -m pip check
 python -m pytest -q
 ```
 
-For the paper, the [benchmark README](https://github.com/culsma/culsma/blob/main/benchmarks/automation/README.md) gives the program, deck configuration, dependency installation instructions, a shared reproduction command and checks on the resulting records. The [examples](examples/) provide smaller inputs and workstation configurations. The [standalone tests](tests/standalone/) exercise driver registration, device requests, capability checks and execution feedback.
+For the paper, follow the [benchmark README](https://github.com/culsma/culsma/blob/v1.0.11/benchmarks/automation/README.md) in its own locked environment with Culsma 1.0.11 and driver 0.1.0. The [examples](examples/) provide smaller inputs and workstation configurations. The [standalone tests](tests/standalone/) exercise driver registration, device requests, capability checks and execution feedback.
 
 Distributed under the [Apache License 2.0](LICENSE).
 

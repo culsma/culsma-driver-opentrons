@@ -1,3 +1,4 @@
 include requirements.lock
+include CHANGELOG.md
 recursive-include tests *.py *.json
 recursive-include examples *.md *.culs *.json
