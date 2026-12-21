@@ -58,6 +58,10 @@ class SimulatorSession:
     def observe_progress(self, callback):
         return self.progress.observe(callback)
 
+    def transfer_limitations(self, supported):
+        describe = getattr(self.transfers.constraints, 'limitations', None)
+        return tuple(describe(supported)) if describe is not None else ()
+
     def describe_session(self):
         config = self.bindings.config
         kinds = dict(self.backend.liquid_kinds)

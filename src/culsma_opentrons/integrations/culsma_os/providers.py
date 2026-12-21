@@ -53,13 +53,21 @@ class OpentronsSessionFactory:
             state_dir=getattr(context, "device_state_dir", None))
         try:
             description = session.describe_session()
+            supported = getattr(description, "transfer_requirements", ())
+            details = {}
+            limits = getattr(session, "transfer_limitations", None)
+            if limits is not None and hasattr(DeviceConfigurationSnapshot, "transfer_limitations"):
+                from culsma_os.device_manager.models import LimitationStatus, TransferLimitation
+                details["transfer_limitations"] = tuple(
+                    TransferLimitation(item.requirement, LimitationStatus(item.status.value), item.reason)
+                    for item in limits(supported))
             snapshot = DeviceConfigurationSnapshot(
                 description.device_id,
                 description.mode,
                 description.configuration_revision,
                 description.shared_resources,
                 supports_transfer=True,
-                transfer_requirements=getattr(description, "transfer_requirements", ()),
+                transfer_requirements=supported, **details,
                 transfer_selection_capabilities=getattr(session, "transfer_selection_capabilities", lambda: ())(),
                 motion_capabilities=getattr(description, "motion_capabilities", {}),
                 consumable_capacities=description.consumable_capacities,

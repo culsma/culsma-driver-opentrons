@@ -6,6 +6,7 @@ from uuid import uuid4
 from .policy import TipPolicy
 from math import isfinite
 
+from culsma_opentrons.models import LimitationStatus, MethodLimitation
 from culsma_opentrons.models import DriverValidationError, PreparedMultichannelTransfer, PreparedMultichannelBatch, TransferCommand, TransferOperation, TransferFeedback
 from culsma_opentrons.instruments.pipetting.translator import plan_strokes
 
@@ -227,6 +228,16 @@ class TransferConstraintMethodInteractor:
     def capabilities(self):
         return tuple(name for name in self.implemented_requirements() if self.methods[name].available())
 
+    def limitations(self, supported):
+        """Describe only unavailable methods and incomplete fallbacks, without applying a policy."""
+        for name, method in self.methods.items():
+            if name in supported:
+                continue
+            if getattr(method, 'limitation', None) and method.available():
+                yield MethodLimitation(name, LimitationStatus(method.status), method.limitation)
+            elif reason := getattr(method, 'unavailable_reason', None):
+                yield MethodLimitation(name, LimitationStatus.UNAVAILABLE, reason)
+
     def require_available(self, requirements):
         for name in requirements:
             method = self.methods.get(name)
@@ -247,6 +258,8 @@ class TransferConstraintMethodInteractor:
 
 
 class LowCarryoverMethodInteractor:
+    unavailable_reason = 'This method requires a single-channel pipette and a fresh tip for each aspiration.'
+
     def __init__(self, bindings):
         self.bindings = bindings
 
@@ -262,16 +275,19 @@ class LowCarryoverMethodInteractor:
 
 
 class AsepticTransferMethodInteractor(LowCarryoverMethodInteractor):
-    status = 'partial'
+    status = LimitationStatus.PARTIAL.value
+    limitation = 'Fresh tips reduce carryover. Sterility is unverified.'
 
     def apply(self, policy, commands):
         policy, resolution = super().apply(policy, commands)
         return policy, replace(resolution, requirement='aseptic', status=self.status,
-            limitation='Fresh tips reduce carryover. Sterility is unverified.')
+            limitation=self.limitation)
 
 
 class FixedPositionSpreadFallbackInteractor:
-    status = 'unmet'
+    status = LimitationStatus.UNMET.value
+    limitation = 'Liquid is dispensed at the configured location. No surface spreading is performed.'
+    unavailable_reason = 'This configuration has no method for surface spreading.'
 
     def __init__(self, bindings):
         self.bindings = bindings
@@ -283,11 +299,17 @@ class FixedPositionSpreadFallbackInteractor:
         from culsma_opentrons.models import AppliedTransferConstraint
         return policy, AppliedTransferConstraint(
             'spread', 'dispense-at-configured-location', '1', (),
-            status=self.status, limitation='Liquid is dispensed at the configured location. No surface spreading is performed.',
+            status=self.status, limitation=self.limitation,
         )
 
 
 class PrecisionTransferMethodInteractor:
+    @property
+    def unavailable_reason(self):
+        if self.bindings.backend.pipette.channels != 1:
+            return 'The precision method requires a single-channel pipette.'
+        return 'No precision method is configured for this pipette.'
+
     def __init__(self, bindings):
         self.bindings = bindings
 

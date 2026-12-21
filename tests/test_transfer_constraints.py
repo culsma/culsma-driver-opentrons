@@ -36,6 +36,7 @@ class TestConstraintMethods:
             config, tmp_path, lambda raw: raw.update(simulation_requirements=["spread", "aseptic"]))
         try:
             assert {"spread", "aseptic"} <= set(session.transfers.supported_requirements())
+            assert not session.transfer_limitations(session.transfers.supported_requirements())
             intent = replace(intent, requirements=("spread", "aseptic"))
             prepared = session.prepare_transfer(intent, bindings)
             described = session.describe_transfer(prepared)
@@ -109,6 +110,9 @@ class TestConstraintMethods:
                 ('spread', 'unmet'), ('aseptic', 'partial'),
             ]
             assert resolutions[0]['method_id'] == 'dispense-at-configured-location'
+            limitations = session.transfer_limitations(session.transfers.supported_requirements())
+            assert {item.requirement: (item.status.value, item.reason) for item in limitations} == {
+                row['requirement']: (row['status'], row['limitation']) for row in resolutions}
             assert resolutions[1]['parameters']['tip_policy'] == 'fresh_per_stroke'
             assert session.backend.available_tips() == 95
         finally:

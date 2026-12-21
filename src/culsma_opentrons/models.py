@@ -44,6 +44,19 @@ class TransferRequest:
     pipette_mix: bool = False
 
 
+class LimitationStatus(StrEnum):
+    PARTIAL = 'partial'
+    UNMET = 'unmet'
+    UNAVAILABLE = 'unavailable'
+
+
+@dataclass(frozen=True)
+class MethodLimitation:
+    requirement: str
+    status: LimitationStatus
+    reason: str
+
+
 @dataclass(frozen=True)
 class AppliedTransferConstraint:
     requirement: str
