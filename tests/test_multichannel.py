@@ -190,3 +190,108 @@ def test_restart_column_to_column_mix_and_dependency(tmp_path, model):
         assert all(w.preparation_id not in session.groups.preparations for w in plan.waves)
     finally:
         session.close()
+
+
+@pytest.mark.parametrize('pipette', ['p20_single_gen2', 'p20_multi_gen2'])
+@pytest.mark.parametrize('disposal', ['discard', 'return_to_origin'])
+def test_five_mixes_share_one_tip_and_never_repick_a_returned_tip(tmp_path, pipette, disposal):
+    from culsma_opentrons.operations.models import PipetteMixIntent
+    fixture = MultichannelFixture()
+    raw = fixture.raw(pipette)
+    raw['transfer_policy'] = {'tip_disposal': disposal}
+    session, bindings, _ = fixture.build(tmp_path, raw=raw)
+    try:
+        target = ResolvedContainerRef('t0')
+        intents = tuple(PipetteMixIntent(f'mix{i}', target, (TransferAliquot(target, 10.0),)) for i in range(5))
+        assert session.transfer_assessor.shared_resources(intents) == {i.step_id: ("tips",) for i in intents[1:]}
+        for index, position in enumerate(('A1', 'B1')):
+            if pipette == 'p20_multi_gen2' and disposal == 'return_to_origin':
+                with pytest.raises(DriverValidationError, match='full nozzle layout'):
+                    session.prepare_group(f'g{index}', intents, bindings)
+                assert not session.backend.protocol.commands()
+                assert session.backend.available_tips() == 96
+                return
+            plan = session.prepare_group(f'g{index}', intents, bindings)
+            report = session.describe_group(plan)
+            assert report['resource_requirements'] == {'tips': 1}
+            assert report['member_step_ids'] == [i.step_id for i in intents]
+            feedback = session.execute_group(plan)
+            assert feedback.outcome == 'completed', feedback.payload.get('message')
+            assert feedback.consumed_resources == {'tips': 1}
+            payload = feedback.payload
+            assert payload['consumable_positions'] == {'tips': [position]}
+            final = 'drop_tip' if disposal == 'discard' else 'return_tip'
+            assert [a['action'] for a in payload['action_results']] == [
+                'pick_up_tip', *(['aspirate', 'dispense'] * 5), final]
+            assert payload.get('returned_tip_positions') == (None if disposal == 'discard' else {'tips': [position]})
+            assert session.backend.available_tips() == 95 - index
+    finally:
+        session.close()
+
+
+def test_explicit_fresh_policy_still_consumes_each_tip(tmp_path):
+    from culsma_opentrons.operations.models import PipetteMixIntent
+    fixture = MultichannelFixture()
+    raw = fixture.raw()
+    raw['transfer_policy'] = {'tip_policy': 'fresh_per_stroke'}
+    session, bindings, _ = fixture.build(tmp_path, raw=raw)
+    try:
+        ref = ResolvedContainerRef('t0')
+        intents = tuple(PipetteMixIntent(f'mix{i}', ref, (TransferAliquot(ref, 10.0),)) for i in range(2))
+        plan = session.prepare_group('g', intents, bindings)
+        assert session.describe_group(plan)['resource_requirements'] == {'tips': 2}
+        assert not session.transfer_assessor.shared_resources(intents)
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize('disposal,expected', [('discard', 8), ('return_to_origin', 0)])
+def test_count_confirmed_waste_by_active_nozzles(tmp_path, monkeypatch, disposal, expected):
+    from culsma_opentrons.instruments.pipetting.policy import TransferAction
+    from culsma_opentrons.models import ActionStatus
+    fixture = MultichannelFixture()
+    raw = fixture.raw()
+    raw['transfer_policy'] = {'tip_disposal': disposal}
+    session, bindings, intents = fixture.build(tmp_path, raw=raw)
+    try:
+        def confirmed_drops(payload):
+            return sum(row['action'] == TransferAction.DROP_TIP and row['status'] == ActionStatus.RETURNED
+                       for row in payload['action_results']) * payload['instrument']['active_channels']
+
+        result = session.execute_group(session.prepare_group('full', intents, bindings))
+        assert result.outcome == 'completed'
+        assert result.consumed_resources == {'tips': 8}
+        assert confirmed_drops(result.payload) == expected
+        if disposal == 'discard':
+            def interrupt():
+                raise RuntimeError('drop not confirmed')
+            monkeypatch.setattr(session.backend.pipette, 'drop_tip', interrupt)
+            failed = session.execute_group(session.prepare_group('interrupted', intents, bindings))
+            assert failed.outcome == 'unknown'
+            assert failed.consumed_resources == {'tips': 8}
+            assert confirmed_drops(failed.payload) == 0  # No confirmation, actual count unknown.
+    finally:
+        session.close()
+
+
+def test_full_column_return_and_failed_return(tmp_path, monkeypatch):
+    fixture = MultichannelFixture()
+    raw = fixture.raw()
+    raw['transfer_policy'] = {'tip_disposal': 'return_to_origin'}
+    session, bindings, intents = fixture.build(tmp_path, raw=raw)
+    try:
+        result = session.execute_group(session.prepare_group('full', intents, bindings))
+        assert result.outcome == 'completed', result.payload.get('message')
+        assert result.payload['returned_tip_positions'] == {'tips': [r + '1' for r in 'ABCDEFGH']}
+        assert session.backend.available_tips() == 88
+
+        def fail():
+            raise RuntimeError('return not confirmed')
+        monkeypatch.setattr(session.backend.pipette, 'return_tip', fail)
+        failed = session.execute_group(session.prepare_group('failed', intents, bindings))
+        assert failed.outcome == 'unknown'
+        assert failed.consumed_resources == {'tips': 8}
+        assert failed.payload['consumable_positions'] == {'tips': [r + '2' for r in 'ABCDEFGH']}
+        assert 'returned_tip_positions' not in failed.payload
+    finally:
+        session.close()

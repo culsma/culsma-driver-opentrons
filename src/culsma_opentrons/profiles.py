@@ -1,6 +1,7 @@
 """Offline configuration profile: metadata validation, no robot or SDK session."""
 from copy import deepcopy
 from .config import DeckConfiguration
+from .instruments.pipetting.policy import StrokeMode, TipPolicy
 from .layout.interactors import LayoutProfileInteractor
 
 
@@ -25,9 +26,9 @@ class ConfigurationProfileInteractor:
                     {'path': ['tiprack','load_name'], 'label': 'Tip rack definition', 'section': 'layout'},
                     {'path': ['tiprack','slot'], 'label': 'Tip rack slot', 'section': 'layout'},
                     {'path': ['transfer_policy','tip_policy'], 'label': 'Tip policy', 'section': 'transfer',
-                     'options': ['fresh_per_stroke'], 'default': 'fresh_per_stroke'},
+                     'options': [item.value for item in TipPolicy], 'default': TipPolicy.AUTO.value},
                     {'path': ['transfer_policy','stroke_mode'], 'label': 'Stroke mode', 'section': 'transfer',
-                     'options': ['single','balanced_split'], 'default': 'single'},
+                     'options': [item.value for item in StrokeMode], 'default': StrokeMode.SINGLE.value},
                     {'path': ['transfer_policy','aspirate_flow_rate_uL_s'], 'label': 'Aspirate flow rate (uL/s)',
                      'section': 'transfer', 'type': 'number', 'optional': True},
                     {'path': ['transfer_policy','dispense_flow_rate_uL_s'], 'label': 'Dispense flow rate (uL/s)',

@@ -1,7 +1,45 @@
 """Explicit, validated transfer execution strategy."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from enum import StrEnum
 import math
 from numbers import Real
+
+
+class PolicyValue(StrEnum):
+    @classmethod
+    def parse(cls, value, message=None):
+        if isinstance(value, cls):
+            return value
+        if type(value) is str:
+            try:
+                return cls(value)
+            except ValueError:
+                pass
+        raise ValueError(message or f"Expected {cls.__name__}")
+
+
+class TipPolicy(PolicyValue):
+    AUTO = "auto"
+    FRESH_PER_STROKE = "fresh_per_stroke"
+
+
+class TipDisposal(PolicyValue):
+    DISCARD = "discard"
+    RETURN_TO_ORIGIN = "return_to_origin"
+
+
+class StrokeMode(PolicyValue):
+    SINGLE = "single"
+    BALANCED_SPLIT = "balanced_split"
+
+
+class TransferAction(StrEnum):
+    PICK_UP_TIP = "pick_up_tip"
+    ASPIRATE = "aspirate"
+    DISPENSE = "dispense"
+    DROP_TIP = "drop_tip"
+    RETURN_TIP = "return_tip"
+
 
 @dataclass(frozen=True)
 class PrecisionMethod:
@@ -30,22 +68,34 @@ class PrecisionMethod:
 
 @dataclass(frozen=True)
 class TransferPolicy:
-    tip_policy: str = "fresh_per_stroke"
-    stroke_mode: str = "single"
+    tip_policy: TipPolicy = TipPolicy.AUTO
+    stroke_mode: StrokeMode = StrokeMode.SINGLE
     aspirate_flow_rate_uL_s: float | None = None
     dispense_flow_rate_uL_s: float | None = None
 
     precision_method: PrecisionMethod | None = None
+    tip_disposal: TipDisposal = TipDisposal.DISCARD
+
+    def __post_init__(self):
+        object.__setattr__(self, "tip_policy", TipPolicy.parse(self.tip_policy, "Unknown tip policy"))
+        object.__setattr__(self, "tip_disposal", TipDisposal.parse(self.tip_disposal, "Unknown tip disposal"))
+        object.__setattr__(self, "stroke_mode", StrokeMode.parse(
+            self.stroke_mode, "stroke_mode must be single or balanced_split"))
+
+    def to_record(self):
+        return {**asdict(self), "tip_policy": self.tip_policy.value,
+                "stroke_mode": self.stroke_mode.value, "tip_disposal": self.tip_disposal.value}
+
+    def validate_disposal(self, channels, active_channels):
+        # The official engine rejects rack returns with a partial nozzle layout.
+        if self.tip_disposal is TipDisposal.RETURN_TO_ORIGIN and active_channels != channels:
+            from culsma_opentrons.models import DriverValidationError
+            raise DriverValidationError("DRV_OT_PARTIAL_TIP_RETURN", "Rack return requires a full nozzle layout")
 
     @classmethod
     def from_dict(cls, raw):
-        keys = {"tip_policy", "stroke_mode", "aspirate_flow_rate_uL_s", "dispense_flow_rate_uL_s", "precision_method"}
-        if not isinstance(raw, dict) or set(raw) - keys:
+        if not isinstance(raw, dict) or set(raw) - cls.__dataclass_fields__.keys():
             raise ValueError("Unknown transfer_policy fields")
-        if raw.get("tip_policy", "fresh_per_stroke") != "fresh_per_stroke":
-            raise ValueError("Only fresh_per_stroke tip policy is supported")
-        if raw.get("stroke_mode", "single") not in {"single", "balanced_split"}:
-            raise ValueError("stroke_mode must be single or balanced_split")
         for key in ("aspirate_flow_rate_uL_s", "dispense_flow_rate_uL_s"):
             if key in raw and raw[key] is not None:
                 value = raw[key]
@@ -55,3 +105,15 @@ class TransferPolicy:
         if value.get('precision_method') is not None:
             value['precision_method'] = PrecisionMethod.from_dict(value['precision_method'])
         return cls(**value)
+
+
+def stroke_actions(index: int, count: int, continuous_mix: bool, disposal: TipDisposal) -> tuple[TransferAction, ...]:
+    """One action sequence for the SDK and the receipt verifier."""
+    disposal = TipDisposal.parse(disposal)
+    if type(continuous_mix) is not bool:
+        raise ValueError("continuous_mix must be a boolean")
+    actions = [] if continuous_mix and index else [TransferAction.PICK_UP_TIP]
+    actions.extend((TransferAction.ASPIRATE, TransferAction.DISPENSE))
+    if not continuous_mix or index == count - 1:
+        actions.append(TransferAction.RETURN_TIP if disposal is TipDisposal.RETURN_TO_ORIGIN else TransferAction.DROP_TIP)
+    return tuple(actions)

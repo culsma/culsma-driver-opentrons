@@ -132,6 +132,8 @@ class TestTemperatureModule:
         previous.pop('labware_moves')
         previous.pop('reference_devices')
         previous.pop('reference_environments')
+        assert previous.pop('simulation_requirements') == ()
+        assert previous['transfer_policy'].pop('tip_disposal') == 'discard'
         previous['transfer_policy'].pop('precision_method')
         assert 'labware_moves' not in config.snapshot()
         assert config.fingerprint() == sha256(json.dumps(previous, sort_keys=True, separators=(',', ':')).encode()).hexdigest()

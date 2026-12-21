@@ -1,6 +1,7 @@
 """Translate a narrow, explicitly supported semantic transfer subset."""
 import math
 from numbers import Real
+from .policy import StrokeMode, TipPolicy
 
 from culsma.runtime.material.units import VOLUME_TO_UL
 
@@ -22,8 +23,25 @@ def volume_in_uL(quantity) -> float:
 
 class OpentronsConsumableProjection:
     """Use only the configured stroke policy and the instrument range captured at session setup."""
-    def __init__(self, minimum, maximum, stroke_mode):
-        self.minimum, self.maximum, self.stroke_mode = minimum, maximum, stroke_mode
+    def __init__(self, minimum, maximum, stroke_mode, tip_policy=TipPolicy.FRESH_PER_STROKE):
+        self.minimum, self.maximum, self.stroke_mode = minimum, maximum, StrokeMode.parse(stroke_mode)
+        self.tip_policy = TipPolicy.parse(tip_policy)
+
+    def continuous_mix(self, intents):
+        from culsma_opentrons.operations.models import PipetteMixIntent
+        return (self.tip_policy is TipPolicy.AUTO and len(intents) > 1
+                and all((isinstance(i, PipetteMixIntent) or getattr(i, "selection_kind", None) == "pipette_mix")
+                        and not i.requirements and not i.constraint_options and not i.environment_requirements
+                        and not getattr(i, "environment_conditions", ())
+                        and i.target == intents[0].target and len(i.aliquots) == 1
+                        and i.aliquots[0].source == i.target
+                        and self.minimum <= i.aliquots[0].volume_uL <= self.maximum
+                        for i in intents))
+
+    def shared_resources(self, intents):
+        if self.continuous_mix(intents):
+            return {i.step_id: ("tips",) for i in intents[1:]}
+        return {}
 
     def consumable_projection(self, stock):
         return self  # No mutable planning state. OS owns the running balance.
@@ -55,6 +73,7 @@ class OpentronsTransferTranslator:
         validate_endpoint(self.bindings, target, target_address)
         commands = []
         policy = self.bindings.config.transfer_policy
+        policy.validate_disposal(self.bindings.backend.pipette.channels, 1)
         for aliquot_index, aliquot in enumerate(request.aliquots):
             source, source_address = aliquot.source, aliquot.source_address
             validate_endpoint(self.bindings, source, source_address)
@@ -80,11 +99,13 @@ class OpentronsTransferTranslator:
         return operation
 
 
-def plan_strokes(volume: float, minimum: float, maximum: float, mode: str) -> tuple[float, ...]:
-    if volume < minimum or (mode == "single" and volume > maximum):
+def plan_strokes(volume: float, minimum: float, maximum: float, mode: StrokeMode | str) -> tuple[float, ...]:
+    try:
+        mode = StrokeMode.parse(mode)
+    except ValueError as error:
+        raise DriverValidationError("DRV_OT_POLICY_UNSUPPORTED", "Unknown stroke policy") from error
+    if volume < minimum or (mode is StrokeMode.SINGLE and volume > maximum):
         raise DriverValidationError("DRV_OT_VOLUME_RANGE", "Aliquot does not fit selected pipette/stroke policy")
-    if mode not in {"single", "balanced_split"}:
-        raise DriverValidationError("DRV_OT_POLICY_UNSUPPORTED", "Unknown stroke policy")
     count = math.ceil(volume / maximum)
     stroke = volume / count
     if stroke < minimum:

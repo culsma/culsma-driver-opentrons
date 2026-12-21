@@ -33,7 +33,8 @@ class SimulatorSession:
         self.transfers = driver.transfers
         from .instruments.pipetting.translator import OpentronsConsumableProjection
         self.transfer_assessor = OpentronsConsumableProjection(
-            backend.pipette.min_volume, backend.pipette.max_volume, backend.config.transfer_policy.stroke_mode)
+            backend.pipette.min_volume, backend.pipette.max_volume, backend.config.transfer_policy.stroke_mode,
+            backend.config.transfer_policy.tip_policy)
         self.normalizer = normalizer or OpentronsReceiptNormalizer()
         self.closed = False
         from culsma_opentrons.processing.assembly import ModuleInteractorAssembler
@@ -265,8 +266,14 @@ class SimulatorSession:
     def prepare_group(self, group_id, intents, bindings, *, previous_tips=None, preserve_order=False):
         self.check_ready()
         self.bind_references(bindings)
+        intents = tuple(intents)
         requests = tuple(self.resolve_request(intent) for intent in intents)
-        return self.batches.prepare(group_id, tuple(intents), requests, previous_tips=previous_tips, preserve_order=preserve_order)
+        if self.transfer_assessor.continuous_mix(intents):
+            if previous_tips is not None and previous_tips >= self.backend.tip_capacity():
+                raise DriverValidationError("DRV_OT_TIPS_INSUFFICIENT", "Insufficient tips for the complete group")
+            operation = self.groups.plan_mix(group_id, requests)
+            return self.groups.register_wave(group_id, intents, requests, operation)
+        return self.batches.prepare(group_id, intents, requests, previous_tips=previous_tips, preserve_order=preserve_order)
 
     def describe_group(self, prepared):
         from .models import PreparedMultichannelBatch
@@ -298,6 +305,7 @@ class SimulatorSession:
         producer = self._supernatant_preparations.get(prepared.preparation_id)
         return {
             **({"selection": {"kind": "centrifuge_supernatant", "producer_step_id": producer}} if producer else {}),
+            **prepared.operation.tip_plan(),
             "active_channels": prepared.operation.active_channels,
             "transfers": [asdict(command) for command in prepared.operation.commands],
             "resource_requirements": {"tips": len(prepared.operation.commands)},

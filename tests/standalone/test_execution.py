@@ -109,3 +109,35 @@ def test_first_effect_failure_prevents_later_device_actions(scenario, monkeypatc
     fault = next(e for e in result['run']['events'] if e['kind'] == 'STEP_WAITING')['payload']['driver_payload']['faults'][0]
     assert fault['operation_id'] == 'entry.s2'
     assert fault['native_details']['message'] == 'injected SDK failure'
+
+
+def test_single_channel_group_shares_one_tip_and_returns_it(scenario):
+    raw = json.loads(scenario.config_path.read_text())
+    raw.pop('labware_moves')
+    raw.pop('reference_devices')
+    raw.pop('reference_environments')
+    raw['transfer_policy'] = {'tip_disposal': 'return_to_origin'}
+    scenario.config_path.write_text(json.dumps(raw))
+    source = scenario.input_paths[0].read_text().split('sample <<')[0]
+    scenario.input_paths[0].write_text(source + 'let cycles=group([sample,sample,sample]); cycles << [sample:80uL];')
+    sessions = RecordingSessions()
+    result = StandaloneProgramExecutor(sessions).execute(scenario)
+    assert result['summary']['runtime_ok'], result['run']['diagnostics']
+    receipts = result['run']['state']['artifacts']['device_execution']['receipts']
+    receipt, = [r for r in receipts if r.get('operation_kind') != 'setup']
+    assert receipt['resource_requirements'] == {'tips': 1}
+    assert receipt['returned_tip_positions'] == {'tips': ['A1']}
+    assert len(receipt['transfers']) == 3
+
+
+def test_standalone_operation_and_feedback_reject_unknown_values():
+    from culsma_opentrons.standalone.mapping import MappedOperation, OperationKind
+    from culsma_opentrons.models import TransferFeedback, TransferOutcome
+
+    assert MappedOperation('mix').kind is OperationKind.MIX
+    feedback = TransferFeedback('completed', 'simulation', 'step', 'rev', {}, {})
+    assert feedback.outcome is TransferOutcome.COMPLETED
+    with pytest.raises(ValueError):
+        MappedOperation('unrecognized')
+    with pytest.raises(ValueError):
+        replace(feedback, outcome='acknowledged')

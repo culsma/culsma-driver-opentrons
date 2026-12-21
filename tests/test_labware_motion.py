@@ -182,12 +182,13 @@ def test_transfer_prepared_before_move_is_rejected(tmp_path):
         session.close()
 
 
-@pytest.mark.parametrize('problem',['occupied','same','source','foreign','modified','position-revision','configuration'])
+@pytest.mark.parametrize('problem',['occupied','trash','same','source','foreign','modified','position-revision','configuration'])
 def test_invalid_motion_never_submits(tmp_path,problem):
     session=MotionFixture().open(tmp_path)
     try:
         intent=MotionFixture().intent()
         if problem=='occupied': intent=replace(intent,destination='D3')
+        if problem=='trash': intent=replace(intent,destination='A3')
         if problem=='same': intent=replace(intent,destination='D1')
         if problem=='source': intent=replace(intent,source='C1')
         if problem=='position-revision': intent=replace(intent,position_revision=1)

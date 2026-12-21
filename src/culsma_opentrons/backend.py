@@ -9,7 +9,10 @@ from .layout.liquid_positions import LiquidPositions
 from opentrons.protocol_api import ALL, PARTIAL_COLUMN, SINGLE
 from culsma_opentrons.instruments.pipetting.nozzles import pickup_anchor
 from .config import DeckConfiguration
+from .instruments.pipetting.policy import TransferAction, stroke_actions
 from .models import (
+    ActionStatus,
+    ReceiptPhase,
     TransferActionObservation,
     TransferFailure,
     TransferOperation,
@@ -43,6 +46,7 @@ class OfficialSimulatorBackend:
         self.config = config
         restored_locations = restored_locations or {}
         self.action_results: list[TransferActionObservation] = []
+        self.pickup_positions = []
         self.protocol = get_protocol_api(config.api_level, robot_type=config.robot_type)
         try:
             if not self.protocol.is_simulating():
@@ -133,16 +137,19 @@ class OfficialSimulatorBackend:
             return self.build_receipt(
                 operation,
                 len(self.protocol.commands()),
-                "rejected",
+                ReceiptPhase.REJECTED,
                 TransferFailure("DRV_OT_SESSION_FAILED", "Simulator session failed"),
             )
         start = len(self.protocol.commands())
+        self.pickup_positions = []
+        schedule = [stroke_actions(i, len(operation.commands), operation.continuous_mix,
+                                   operation.policy.tip_disposal) for i in range(len(operation.commands))]
         self.action_results = [
             TransferActionObservation(
-                f"{command.stroke_id}/{name}", command.stroke_id, name, "not_started"
+                f"{command.stroke_id}/{name}", command.stroke_id, name, ActionStatus.NOT_STARTED
             )
-            for command in operation.commands
-            for name in ("pick_up_tip", "aspirate", "dispense", "drop_tip")
+            for command, actions in zip(operation.commands, schedule)
+            for name in actions
         ]
         action_index = 0
         self.module_action_results = []
@@ -153,45 +160,49 @@ class OfficialSimulatorBackend:
                 if operation.policy.aspirate_flow_rate_uL_s is not None else self.default_flow_rates[0])
             self.pipette.flow_rate.dispense = (operation.policy.dispense_flow_rate_uL_s
                 if operation.policy.dispense_flow_rate_uL_s is not None else self.default_flow_rates[1])
-            for command in operation.commands:
+            rack = self.pipette.tip_racks[0]
+            for command, actions in zip(operation.commands, schedule):
                 pickup_args = ()
-                if self.pipette.channels == 8:
+                if TransferAction.PICK_UP_TIP in actions and self.pipette.channels == 8:
                     used = self.tip_capacity() - self.available_tips()
                     pickup_args = (pickup_anchor(self.pipette.tip_racks[0], used, operation.active_channels),)
-                calls = (
-                    (self.pipette.pick_up_tip, pickup_args),
-                    (
-                        self.pipette.aspirate,
-                        (command.volume_uL, self.magnetic_access.aspiration_location(operation, command)),
-                    ),
-                    (
-                        self.pipette.dispense,
-                        (command.volume_uL, self.well(command.target_address)),
-                    ),
-                    (self.pipette.drop_tip, ()),
-                )
-                for function, args in calls:
+                calls = {
+                    TransferAction.PICK_UP_TIP: (self.pipette.pick_up_tip, pickup_args),
+                    TransferAction.ASPIRATE: (self.pipette.aspirate, (command.volume_uL, self.magnetic_access.aspiration_location(operation, command))),
+                    TransferAction.DISPENSE: (self.pipette.dispense, (command.volume_uL, self.well(command.target_address))),
+                    TransferAction.DROP_TIP: (self.pipette.drop_tip, ()),
+                    TransferAction.RETURN_TIP: (self.pipette.return_tip, ()),
+                }
+                for name in actions:
+                    function, args = calls[name]
+                    if name == TransferAction.PICK_UP_TIP:
+                        before = [well for well in rack.wells() if well.has_tip]
                     self.action_results[action_index] = replace(
-                        self.action_results[action_index], status="completion_unknown"
+                        self.action_results[action_index], status=ActionStatus.COMPLETION_UNKNOWN
                     )
                     self.progress.execute_action(self.action_results[action_index].action, function, *args)
                     self.action_results[action_index] = replace(
-                        self.action_results[action_index], status="returned"
+                        self.action_results[action_index], status=ActionStatus.RETURNED
                     )
+                    if name == TransferAction.PICK_UP_TIP:
+                        positions = tuple(well.well_name for well in before if not well.has_tip)
+                        if len(positions) != operation.active_channels:
+                            raise DriverValidationError("DRV_OT_TIP_IDENTITY", "Unconfirmed pickup positions")
+                        self.pickup_positions.append(positions)
                     action_index += 1
         except Exception as error:
             self.poisoned = True
             return self.build_receipt(
                 operation,
                 start,
-                "failed",
+                ReceiptPhase.FAILED,
                 TransferFailure(
                     "DRV_OT_SIMULATION_ERROR",
                     str(error) or type(error).__name__,
                     self.native_fault_identity(error),
                 ),
             )
-        receipt = self.build_receipt(operation, start, "simulated")
+        receipt = self.build_receipt(operation, start, ReceiptPhase.SIMULATED)
         self.receipts.append(receipt)
         return receipt
 
@@ -209,7 +220,7 @@ class OfficialSimulatorBackend:
             self.build_receipt(
                 None,
                 len(self.protocol.commands()),
-                "rejected",
+                ReceiptPhase.REJECTED,
                 failure,
                 request.step_id,
             ),
@@ -252,7 +263,7 @@ class OfficialSimulatorBackend:
         self,
         operation: TransferOperation | None,
         start: int,
-        phase: str,
+        phase: ReceiptPhase,
         failure: TransferFailure | None = None,
         step_id: str = "",
     ) -> TransferReceipt:
@@ -260,7 +271,7 @@ class OfficialSimulatorBackend:
             operation.step_id if operation else step_id,
             phase,
             operation,
-            tuple(self.action_results) if phase != "rejected" else (),
+            tuple(self.action_results) if phase != ReceiptPhase.REJECTED else (),
             tuple(self.protocol.commands()[start:]),
             self.config.fingerprint(),
             self.config.snapshot(),
@@ -279,7 +290,8 @@ class OfficialSimulatorBackend:
             },
             failure,
             operation.span if operation else None,
-            module_action_results=tuple(self.module_action_results) if phase != "rejected" else (),
+            pickup_positions=tuple(self.pickup_positions) if phase != ReceiptPhase.REJECTED else (),
+            module_action_results=tuple(self.module_action_results) if phase != ReceiptPhase.REJECTED else (),
         )
 
     def close(self) -> None:

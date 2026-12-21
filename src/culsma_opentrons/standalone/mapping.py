@@ -1,5 +1,6 @@
 """Translate resolved core steps; the core remains the material authority."""
 from dataclasses import dataclass
+from enum import StrEnum
 from ..support import read_requirements, UnsupportedGate
 from ..instruments.pipetting.interactors import implemented_requirements
 from culsma.driver.interface import DriverStepProposal
@@ -17,14 +18,27 @@ from culsma.domains.agitation import AgitationMode, ShakeMotion
 from culsma.pipeline.external_boundary import DEFAULT_EXTERNAL_PARAMETER_NORMALIZER
 
 
+class OperationKind(StrEnum):
+    PROCESSING = "processing"
+    SETUP = "setup"
+    HOLD = "hold"
+    CENTRIFUGE = "centrifuge"
+    NO_ACTION = "no_action"
+    MIX = "mix"
+    TRANSFER = "transfer"
+
+
 @dataclass(frozen=True)
 class MappedOperation:
-    kind: str
+    kind: OperationKind
     request: object = None
     bindings: tuple = ()
     environment: EnvironmentRequest | None = None
     targets: tuple[str, ...] = ()
     producer_step_id: str | None = None
+
+    def __post_init__(self):
+        object.__setattr__(self, 'kind', OperationKind(self.kind))
 
 
 def quantity(value, factors):
@@ -115,7 +129,7 @@ class ProgramOperationMapper:
             raise DriverValidationError('DRV_OT_MODULE_REQUEST', 'Conflicting hold durations')
         request = OrbitalShakeIntent(step.step_id, tuple(ResolvedContainerRef(t) for t in targets), int(rpm), duration,
                                     quantity(env['thermal'], {'C': 1}) if 'thermal' in env else None)
-        return MappedOperation('processing', request, bindings, targets=targets)
+        return MappedOperation(OperationKind.PROCESSING, request, bindings, targets=targets)
 
     def map(self):
         step = self.proposal.driver_step
@@ -127,7 +141,7 @@ class ProgramOperationMapper:
         if step.op in self.setup_ops:
             if (step.gate or {}).get('env'):
                 raise DriverValidationError('DRV_OT_ENVIRONMENT_UNSUPPORTED', 'Environment on setup is unsupported')
-            return MappedOperation('setup', bindings=self.bindings(result.material_state))
+            return MappedOperation(OperationKind.SETUP, bindings=self.bindings(result.material_state))
         bindings = self.bindings()
         if step.op == 'Mutation':
             if set(step.args) - {'target', 'sources', '_runtime_material_resolution'}:
@@ -142,8 +156,8 @@ class ProgramOperationMapper:
                 intent = TemperatureHoldIntent(step.step_id, tuple(ResolvedContainerRef(t) for t in targets),
                     request.temperature_celsius, request.duration_seconds,
                     tuple(TemperatureTargetVolume(ResolvedContainerRef(t), self.material['containers'][t].get('volume_uL')) for t in targets))
-                return MappedOperation('processing', intent, bindings, targets=targets)
-            return MappedOperation('hold', bindings=bindings, environment=request, targets=targets)
+                return MappedOperation(OperationKind.PROCESSING, intent, bindings, targets=targets)
+            return MappedOperation(OperationKind.HOLD, bindings=bindings, environment=request, targets=targets)
         if step.op == 'agit':
             return self.agitation(step, bindings)
         if step.op == 'sep':
@@ -161,7 +175,7 @@ class ProgramOperationMapper:
             request = CentrifugeIntent(step.step_id, (ResolvedContainerRef(target),), drive['value'],
                 DriveUnit(drive['unit']), quantity(env.get('duration'), {'s': 1, 'min': 60, 'h': 3600}),
                 quantity(env['thermal'], {'C': 1}) if 'thermal' in env else None)
-            return MappedOperation('centrifuge', request, bindings, targets=(target,))
+            return MappedOperation(OperationKind.CENTRIFUGE, request, bindings, targets=(target,))
         raise DriverValidationError('DRV_OT_OP_UNSUPPORTED', f'Unsupported standalone operation: {step.op}')
 
     def mutation(self, step, delta, bindings):
@@ -176,14 +190,14 @@ class ProgramOperationMapper:
             and source.get("qty", {}).get("unit") in {"uL", "mL", "L"}
             and source["qty"]["value"] == 0)]
         if not sources:
-            return MappedOperation("no_action", bindings=bindings, environment=environment, targets=(target,))
+            return MappedOperation(OperationKind.NO_ACTION, bindings=bindings, environment=environment, targets=(target,))
         if len(sources) == 1 and sources[0].get('mode') == 'quantified_self_noop':
             source = sources[0]
             address = next(b.address for b in bindings if b.reference.container_id == target)
             request = PipetteMixRequest(step.step_id, ContainerHandle(target), address,
                 source['qty']['value'] * {'uL': 1, 'mL': 1000, 'L': 1e6}[source['qty']['unit']],
                 self.material['containers'][target]['volume_uL'], step.span, requirements)
-            return MappedOperation('mix', request, bindings, environment, (target,))
+            return MappedOperation(OperationKind.MIX, request, bindings, environment, (target,))
         aliquots, producer = [], None
         for source in sources:
             if source.get('mode') == 'quantified':
@@ -203,5 +217,5 @@ class ProgramOperationMapper:
             aliquots.append(TransferAliquot(ResolvedContainerRef(source['source']), volume))
         request = TransferIntent(step.step_id, ResolvedContainerRef(target), tuple(aliquots), step.span,
             requirements=requirements)
-        return MappedOperation('transfer', request, bindings, environment,
+        return MappedOperation(OperationKind.TRANSFER, request, bindings, environment,
             tuple(dict.fromkeys([target, *(a.source.container_id for a in aliquots)])), producer)

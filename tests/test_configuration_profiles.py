@@ -73,3 +73,47 @@ class TestConfigurationProfiles:
         assert not backend.protocol.commands()
         assert backend.available_tips() == 96
         assert driver.transfers.execute_transfer(prepared).code == 'DRV_OT_PREPARATION_INVALID'
+
+
+def test_policy_enum_conversion_and_legacy_serialization():
+    from culsma_opentrons.instruments.pipetting.policy import StrokeMode, TipDisposal, TipPolicy
+    from enum import StrEnum
+
+    class Other(StrEnum):
+        AUTO = 'auto'
+
+    raw = {'tip_policy': 'auto', 'tip_disposal': 'return_to_origin', 'stroke_mode': 'balanced_split'}
+    policy = TransferPolicy.from_dict(raw)
+    assert policy.tip_policy is TipPolicy.AUTO
+    assert policy.tip_disposal is TipDisposal.RETURN_TO_ORIGIN
+    assert policy.stroke_mode is StrokeMode.BALANCED_SPLIT
+    assert replace(policy, tip_policy='fresh_per_stroke').tip_policy is TipPolicy.FRESH_PER_STROKE
+    snapshot = DeckConfiguration.from_dict({**ConfigurationProfileFixture().raw(), 'transfer_policy': raw}).snapshot()
+    for key, value in raw.items():
+        assert type(snapshot['transfer_policy'][key]) is str
+        assert snapshot['transfer_policy'][key] == value
+        for invalid in ('unknown', None, [], Other.AUTO):
+            with pytest.raises(ValueError):
+                TransferPolicy.from_dict({key: invalid})
+            with pytest.raises(ValueError):
+                replace(policy, **{key: invalid})
+
+
+def test_action_observation_and_sequence_use_fixed_values():
+    from culsma_opentrons.instruments.pipetting.policy import TransferAction, TipDisposal, stroke_actions
+    from culsma_opentrons.models import ActionStatus, TransferActionObservation
+
+    actions = stroke_actions(0, 1, False, TipDisposal.RETURN_TO_ORIGIN)
+    assert actions[-1] is TransferAction.RETURN_TIP
+    observation = TransferActionObservation('a', 's', 'return_tip', 'returned')
+    assert observation.action is actions[-1]
+    assert observation.status is ActionStatus.RETURNED
+    assert type(observation.to_record()['action']) is str
+    with pytest.raises(ValueError):
+        replace(observation, status='done')
+    with pytest.raises(ValueError):
+        replace(observation, action='return')
+    with pytest.raises(ValueError):
+        stroke_actions(0, 1, 'false', 'discard')
+    with pytest.raises(ValueError):
+        stroke_actions(0, 1, False, 'invalid')

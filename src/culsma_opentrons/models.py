@@ -1,10 +1,11 @@
 from dataclasses import asdict, dataclass
-from typing import Any, Literal
+from typing import Any
+from enum import StrEnum
 from .operations import ResolvedContainerRef
 from culsma_opentrons.instruments.magnet.models import MagneticSourceSelection
 from copy import deepcopy
 from culsma.common.source import Span
-from culsma_opentrons.instruments.pipetting.policy import TransferPolicy
+from culsma_opentrons.instruments.pipetting.policy import TransferAction, TransferPolicy
 from dataclasses import field
 from pathlib import Path
 from culsma.pipeline.plan_nodes import PlanProgram
@@ -82,6 +83,14 @@ class TransferOperation:
     magnetic_selection: MagneticSourceSelection | None = None
     constraint_resolution: tuple[AppliedTransferConstraint, ...] = ()
     active_channels: int = 1
+    continuous_mix: bool = False
+
+    def __post_init__(self):
+        if type(self.continuous_mix) is not bool:
+            raise ValueError("continuous_mix must be a boolean")
+
+    def tip_plan(self):
+        return {"tip_disposal": self.policy.tip_disposal.value, "continuous_mix": self.continuous_mix}
 
 
 @dataclass(frozen=True)
@@ -119,18 +128,38 @@ class TransferFailure:
     exception_type: str | None = None
 
 
+class ActionStatus(StrEnum):
+    NOT_STARTED = "not_started"
+    COMPLETION_UNKNOWN = "completion_unknown"
+    RETURNED = "returned"
+
+
+class ReceiptPhase(StrEnum):
+    SIMULATED = "simulated"
+    REJECTED = "rejected"
+    FAILED = "failed"
+
+
 @dataclass(frozen=True)
 class TransferActionObservation:
     action_id: str
     stroke_id: str
-    action: Literal["pick_up_tip", "aspirate", "dispense", "drop_tip"]
-    status: Literal["not_started", "completion_unknown", "returned"]
+    action: TransferAction
+    status: ActionStatus
+
+    def __post_init__(self):
+        object.__setattr__(self, "action", TransferAction(self.action))
+        object.__setattr__(self, "status", ActionStatus(self.status))
+
+    def to_record(self):
+        return {"action_id": self.action_id, "stroke_id": self.stroke_id,
+                "action": self.action.value, "status": self.status.value}
 
 
 @dataclass(frozen=True)
 class TransferReceipt:
     step_id: str
-    phase: Literal["simulated", "rejected", "failed"]
+    phase: ReceiptPhase
     operation: TransferOperation | None
     action_results: tuple[TransferActionObservation, ...]
     commands: tuple[str, ...]
@@ -141,10 +170,14 @@ class TransferReceipt:
     failure: TransferFailure | None = None
     span: Span | None = None
     module_action_results: tuple[dict, ...] = ()
+    pickup_positions: tuple[tuple[str, ...], ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "phase", ReceiptPhase(self.phase))
 
     @property
     def ok(self) -> bool:
-        return self.phase == "simulated" and self.failure is None
+        return self.phase is ReceiptPhase.SIMULATED and self.failure is None
 
     @property
     def code(self) -> str:
@@ -158,7 +191,7 @@ class TransferReceipt:
             "backend": "official-opentrons",
             "robot_type": self.effective_config["robot_type"],
             "step_id": self.step_id,
-            "phase": self.phase,
+            "phase": self.phase.value,
             "operation_ok": self.ok,
             "span": asdict(self.span) if self.span else None,
             "versions": dict(self.versions),
@@ -166,16 +199,23 @@ class TransferReceipt:
             "config_sha256": self.config_sha256,
             "effective_config": deepcopy(self.effective_config),
             "policy": (
-                asdict(operation.policy)
+                operation.policy.to_record()
                 if operation
                 else self.effective_config["transfer_policy"]
             ),
             "transfers": [asdict(c) for c in operation.commands] if operation else [],
-            "action_results": [asdict(a) for a in self.action_results],
+            "action_results": [a.to_record() for a in self.action_results],
             "commands": list(self.commands),
             "evidence": "virtual_api_observation",
             "retry_safe": None if self.ok else False,
         }
+        if operation:
+            payload.update(operation.tip_plan())
+        if self.pickup_positions:
+            payload["consumable_positions"] = {"tips": [p for group in self.pickup_positions for p in group]}
+            returned = [a for a in self.action_results if a.action is TransferAction.RETURN_TIP and a.status is ActionStatus.RETURNED]
+            if returned:
+                payload["returned_tip_positions"] = {"tips": [p for group in self.pickup_positions[:len(returned)] for p in group]}
         if operation and operation.constraint_resolution:
             payload["constraint_resolution"] = [c.to_payload() for c in operation.constraint_resolution]
         if self.module_action_results:
@@ -219,14 +259,23 @@ class SimulatorSessionDescription:
     liquid_kinds: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
+class TransferOutcome(StrEnum):
+    COMPLETED = "completed"
+    REJECTED = "rejected"
+    UNKNOWN = "unknown"
+
+
 @dataclass(frozen=True)
 class TransferFeedback:
-    outcome: str
+    outcome: TransferOutcome
     mode: str
     step_id: str
     configuration_revision: str
     consumed_resources: dict[str, int]
     payload: dict[str, Any]
+
+    def __post_init__(self):
+        object.__setattr__(self, "outcome", TransferOutcome(self.outcome))
 
 
 @dataclass(frozen=True)

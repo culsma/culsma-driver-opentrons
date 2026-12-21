@@ -3,6 +3,7 @@ from dataclasses import asdict, replace
 from collections.abc import Mapping
 from culsma_opentrons.instruments.pipetting.contracts import TransferConstraintMethodPort
 from uuid import uuid4
+from .policy import TipPolicy
 from math import isfinite
 
 from culsma_opentrons.models import DriverValidationError, PreparedMultichannelTransfer, PreparedMultichannelBatch, TransferCommand, TransferOperation, TransferFeedback
@@ -13,6 +14,21 @@ class MultichannelTransferInteractor:
     def __init__(self, backend, bindings, normalizer):
         self.backend, self.bindings, self.normalizer = backend, bindings, normalizer
         self.preparations = {}
+
+    def plan_mix(self, group_id, requests):
+        from .translator import OpentronsTransferTranslator
+        if not group_id or len({r.step_id for r in requests}) != len(requests):
+            raise DriverValidationError("DRV_OT_MULTICHANNEL_COVERAGE", "Distinct mix members required")
+        translator = OpentronsTransferTranslator(self.bindings)
+        operations = [translator.prepare_transfer(request) for request in requests]
+        if (len(operations) < 2 or any(not r.pipette_mix or r.target != requests[0].target
+                or r.target_address != requests[0].target_address or r.requirements for r in requests)
+                or any(len(op.commands) != 1 or op.policy.tip_policy is not TipPolicy.AUTO for op in operations)):
+            raise DriverValidationError("DRV_OT_MIX_INVALID", "Incompatible continuous mix")
+        operation = replace(operations[0], step_id=group_id, continuous_mix=True,
+                            commands=tuple(op.commands[0] for op in operations))
+        self.backend.module_access.validate(operation)
+        return operation
 
     def plan(self, group_id, requests):
         from culsma_opentrons.instruments.pipetting.nozzles import coupled_stroke
@@ -39,6 +55,7 @@ class MultichannelTransferInteractor:
         representative = requests[0 if width == 8 else -1]
         policy = self.bindings.config.transfer_policy
         pipette = self.backend.pipette
+        policy.validate_disposal(pipette.channels, width)
         commands = []
         for i, aliquot in enumerate(representative.aliquots):
             strokes = plan_strokes(aliquot.volume_uL, pipette.min_volume, pipette.max_volume, policy.stroke_mode)
@@ -65,16 +82,20 @@ class MultichannelTransferInteractor:
         return prepared
 
     def describe(self, prepared):
+        width = prepared.operation.active_channels
+        continuous = prepared.operation.continuous_mix
         return {
-            "resource_requirements": {"tips": len(prepared.requests) * len(prepared.operation.commands)},
+            **prepared.operation.tip_plan(),
+            **({"operation_kind": "pipette_mix", "material_net_transfer_uL": 0} if continuous else {}),
+            "resource_requirements": {"tips": 1 if continuous else width * len(prepared.operation.commands)},
             "member_step_ids": [r.step_id for r in prepared.requests],
-            "member_descriptions": [{"resource_requirements": {}, "channel": 8 - len(prepared.requests) + channel,
+            "member_descriptions": [{"resource_requirements": {}, "channel": self.backend.pipette.channels - width + (0 if continuous else channel),
                                       "aliquots": [asdict(a) for a in r.aliquots],
                                       "source_address": asdict(r.aliquots[0].source_address),
                                       "target_address": asdict(r.target_address),
                                       "volume_uL": r.aliquots[0].volume_uL}
                                      for channel, r in enumerate(prepared.requests)],
-            "wave_count": 1, "channels": len(prepared.requests),
+            "wave_count": 1, "channels": width,
         }
 
     def execute(self, prepared):
@@ -84,10 +105,11 @@ class MultichannelTransferInteractor:
         if issued is not prepared:
             raise DriverValidationError("DRV_OT_PREPARATION_INVALID", "Preparation is foreign, modified or consumed")
         del self.preparations[prepared.preparation_id]
+        plan = self.plan_mix if prepared.operation.continuous_mix else self.plan
         if (prepared.configuration_revision != self.bindings.config.fingerprint()
-                or self.plan(prepared.group_id, prepared.requests) != prepared.operation):
+                or plan(prepared.group_id, prepared.requests) != prepared.operation):
             raise DriverValidationError("DRV_OT_PREPARATION_STALE", "Group preparation changed")
-        description = {"active_channels": prepared.operation.active_channels,
+        description = {**prepared.operation.tip_plan(), "active_channels": prepared.operation.active_channels,
                        "transfers": [asdict(c) for c in prepared.operation.commands],
              "constraint_resolution": [c.to_payload() for c in prepared.operation.constraint_resolution],
              "module_preconditions": self.backend.module_access.describe(prepared.operation)}
@@ -96,8 +118,9 @@ class MultichannelTransferInteractor:
         return TransferFeedback(feedback.outcome, feedback.mode, feedback.step_id,
                                 feedback.configuration_revision, feedback.consumed_resources,
                                 {**feedback.payload, **self.describe(prepared),
-                                 "evidence_scope": "shared_eight_channel_wave" if len(prepared.requests) == 8 else "active_nozzle_wave",
-                                 "total_source_volume_uL": sum(c.volume_uL for c in prepared.operation.commands) * len(prepared.requests)})
+                                 "evidence_scope": ("continuous_mix" if prepared.operation.continuous_mix else
+                                                    "shared_eight_channel_wave" if len(prepared.requests) == 8 else "active_nozzle_wave"),
+                                 "total_source_volume_uL": sum(c.volume_uL for c in prepared.operation.commands) * prepared.operation.active_channels})
 
 
 class MultichannelBatchInteractor:
@@ -228,13 +251,14 @@ class LowCarryoverMethodInteractor:
         self.bindings = bindings
 
     def available(self):
-        return self.bindings.backend.pipette.channels == 1 and self.bindings.config.transfer_policy.tip_policy == 'fresh_per_stroke'
+        return self.bindings.backend.pipette.channels == 1 and self.bindings.config.transfer_policy.tip_policy in (TipPolicy.AUTO, TipPolicy.FRESH_PER_STROKE)
 
     def apply(self, policy, commands):
         from culsma_opentrons.models import AppliedTransferConstraint
-        if not self.available() or policy.tip_policy != 'fresh_per_stroke':
+        if not self.available() or policy.tip_policy not in (TipPolicy.AUTO, TipPolicy.FRESH_PER_STROKE):
             raise DriverValidationError('DRV_OT_CONSTRAINT_METHOD', 'Low carryover requires a fresh tip for every aspiration')
-        return policy, AppliedTransferConstraint('low_carryover', 'fresh-tip-per-stroke', '1', (('tip_policy', policy.tip_policy),))
+        policy = replace(policy, tip_policy=TipPolicy.FRESH_PER_STROKE)
+        return policy, AppliedTransferConstraint('low_carryover', 'fresh-tip-per-stroke', '1', (('tip_policy', policy.tip_policy.value),))
 
 
 class AsepticTransferMethodInteractor(LowCarryoverMethodInteractor):

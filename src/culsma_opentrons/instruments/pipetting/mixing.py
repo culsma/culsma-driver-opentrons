@@ -1,6 +1,7 @@
 """Pipette mixing uses real virtual SDK strokes, without a material transfer."""
 from dataclasses import dataclass
 from uuid import uuid4
+from .policy import StrokeMode
 from math import isfinite
 from culsma.common.source import Span
 from culsma_opentrons.models import TransferCommand, TransferOperation, ContainerHandle, WellAddress, DriverValidationError
@@ -36,10 +37,11 @@ class PipetteMixInteractor:
     def validate(self, request):
         backend = self.bindings.backend
         backend.check_ready()
+        self.bindings.config.transfer_policy.validate_disposal(backend.pipette.channels, 1)
         validate_endpoint(self.bindings, request.target, request.address)
         if not 0 < request.volume_uL <= request.available_uL <= backend.well(request.address).max_volume:
             raise DriverValidationError('DRV_OT_MIX_VOLUME', 'Mix stroke exceeds available liquid')
-        plan_strokes(request.volume_uL, backend.pipette.min_volume, backend.pipette.max_volume, 'single')
+        plan_strokes(request.volume_uL, backend.pipette.min_volume, backend.pipette.max_volume, StrokeMode.SINGLE)
         if backend.pipette.has_tip or backend.available_tips() < 1:
             raise DriverValidationError('DRV_OT_MIX_TIP', 'Mixing requires an available fresh tip')
 

@@ -6,7 +6,7 @@ from typing import Any
 
 from culsma_opentrons.instruments.centrifuge.configuration import ReferenceCentrifugeConfiguration
 from .models import WellAddress
-from culsma_opentrons.instruments.pipetting.policy import TransferPolicy
+from culsma_opentrons.instruments.pipetting.policy import TipDisposal, TransferPolicy
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,9 @@ class DeckConfiguration:
             value["simulation_requirements"] = list(self.simulation_requirements)
         else:
             value.pop("simulation_requirements")
+        value["transfer_policy"] = self.transfer_policy.to_record()
+        if self.transfer_policy.tip_disposal is TipDisposal.DISCARD:
+            value["transfer_policy"].pop("tip_disposal")
         if value["transfer_policy"].get("precision_method") is None:
             value["transfer_policy"].pop("precision_method", None)
         if not self.modules:value.pop("modules")

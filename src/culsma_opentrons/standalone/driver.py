@@ -1,5 +1,6 @@
 """Core Driver implementation for a standalone simulated workstation."""
 from copy import deepcopy
+from ..instruments.pipetting.policy import StrokeMode, TipPolicy
 from culsma.runtime.material.compute import MaterialCompute
 from culsma.driver.interface import (
     DriverStepProposal, PreparedDriverStep,
@@ -15,7 +16,7 @@ from culsma_opentrons.instruments.centrifuge.models import CycleSettings
 from culsma_opentrons.instruments.incubator.environment import ReferenceEnvironmentInteractor
 from culsma_opentrons.instruments.pipetting.mixing import PipetteMixInteractor
 from culsma_opentrons.instruments.pipetting.translator import plan_strokes
-from .mapping import ProgramOperationMapper
+from .mapping import OperationKind, ProgramOperationMapper
 
 
 class StandaloneDriver:
@@ -23,7 +24,7 @@ class StandaloneDriver:
         self.config, self.session = config, session
         self.preflight = preflight
         self.driver_capabilities = DriverCapabilities(
-            projection_only=preflight, supports_group_execution=session.supports_collective_execution,
+            projection_only=preflight, supports_group_execution=True,
         )
         self.grouped_ids = grouped_ids
         self.environment = ReferenceEnvironmentInteractor(config)
@@ -54,10 +55,10 @@ class StandaloneDriver:
         """Plan stroke volumes for method checks without moving or binding labware."""
         request = operation.request
         addresses = {b.reference.container_id: b.address for b in operation.bindings}
-        if operation.kind == 'mix':
+        if operation.kind is OperationKind.MIX:
             target = request.target.id
-            aliquots, mode = [(target, request.volume_uL)], 'single'
-        elif operation.kind == 'transfer':
+            aliquots, mode = [(target, request.volume_uL)], StrokeMode.SINGLE
+        elif operation.kind is OperationKind.TRANSFER:
             target = request.target.container_id
             aliquots = [(a.source.container_id, a.volume_uL) for a in request.aliquots]
             mode = self.config.transfer_policy.stroke_mode
@@ -73,7 +74,7 @@ class StandaloneDriver:
                     addresses[source], addresses[target], amount, aliquot_id, f'{aliquot_id}/stroke/{stroke}'))
         return tuple(commands)
 
-    def validate(self, proposal: DriverStepProposal, operation, positions):
+    def validate(self, proposal: DriverStepProposal, operation, positions, *, grouped=False):
         step = proposal.driver_step
         backend = self.session.backend
         result = proposal.material_result
@@ -91,17 +92,19 @@ class StandaloneDriver:
         tips = 0
         if operation.environment is not None:
             self.environment.select(operation.environment, labwares, positions,
-                transfer=operation.kind in {'mix', 'transfer'})
+                transfer=operation.kind in (OperationKind.MIX, OperationKind.TRANSFER))
             # One plate shares its environment; all bound samples must be declared.
-            if operation.kind == 'hold' and {b.reference.container_id for b in operation.bindings if b.address.labware in labwares} != set(operation.targets):
+            if operation.kind is OperationKind.HOLD and {b.reference.container_id for b in operation.bindings if b.address.labware in labwares} != set(operation.targets):
                 raise DriverValidationError('DRV_OT_ENVIRONMENT_TARGETS', 'Declare all affected samples on the incubated plate')
-        if operation.kind in {'mix', 'transfer'}:
+        if operation.kind in (OperationKind.MIX, OperationKind.TRANSFER):
             if any(positions[lw].startswith('module:') for lw in labwares):
                 raise DriverValidationError('DRV_OT_TRANSFER_LOCATION', 'Move the plate to an accessible deck location before pipetting')
-            if operation.kind == 'mix':
+            if operation.kind is OperationKind.MIX:
                 request = operation.request
                 if not 0 < request.volume_uL <= request.available_uL:
                     raise DriverValidationError('DRV_OT_MIX_VOLUME', 'Mixing exceeds available liquid')
+            if not grouped:
+                self.config.transfer_policy.validate_disposal(backend.pipette.channels, 1)
             commands = self.pipette_commands(operation)
             _, resolutions = self.constraints.resolve(operation.request.requirements, commands)
             if any(item.status in {'partial', 'unmet'} for item in resolutions):
@@ -109,9 +112,9 @@ class StandaloneDriver:
             tips = len(commands)
             if self.tips_required + tips > sum(len(r.wells()) for r in backend.pipette.tip_racks):
                 raise DriverValidationError('DRV_OT_TIPS_INSUFFICIENT', 'The complete program exceeds configured tip capacity')
-        if operation.kind == 'processing':
+        if operation.kind is OperationKind.PROCESSING:
             self.processing_plans[step.step_id] = self.session.processing_pool.plan(operation.request, operation.bindings, positions)
-        if operation.kind == 'centrifuge':
+        if operation.kind is OperationKind.CENTRIFUGE:
             if len(labwares) != 1:
                 raise DriverValidationError('DRV_OT_CENTRIFUGE_BINDING', 'One sample plate is required')
             labware = next(iter(labwares))
@@ -176,10 +179,18 @@ class StandaloneDriver:
                 step = member.driver_step
                 operation = ProgramOperationMapper(self.config, member, constraints=self.constraints).map()
                 positions = self.projected_positions(step.step_id, positions)
-                tips = self.validate(member, operation, positions)
+                tips = self.validate(member, operation, positions, grouped=True)
                 operations.append((step, operation, positions, tips))
-            if any(op.kind == "no_action" or op.environment or op.producer_step_id or self.config.labware_moves.get(step.step_id)
-                   for step, op, _, _ in operations):
+            serial = not self.session.supports_collective_execution
+            shared_mix = (len(operations) > 1 and self.config.transfer_policy.tip_policy is TipPolicy.AUTO
+                          and all(op.kind is OperationKind.MIX and not op.request.requirements and
+                                  op.request.target == operations[0][1].request.target
+                                  for _, op, _, _ in operations))
+            if (serial and not shared_mix) or any(
+                    op.kind is OperationKind.NO_ACTION or op.environment or op.producer_step_id or self.config.labware_moves.get(step.step_id)
+                    for step, op, _, _ in operations):
+                if any(item[3] for item in operations):
+                    self.config.transfer_policy.validate_disposal(self.session.backend.pipette.channels, 1)
                 if self.tips_required + sum(item[3] for item in operations) > self.session.backend.tip_capacity():
                     raise DriverValidationError("DRV_OT_TIPS_INSUFFICIENT", "Insufficient tips for this group")
                 results = []
@@ -193,7 +204,7 @@ class StandaloneDriver:
                 return GroupDriverResult(ids, tuple(results))
             intents = []
             for step, op, _, _ in operations:
-                if op.kind == "mix":
+                if op.kind is OperationKind.MIX:
                     ref = ResolvedContainerRef(op.request.target.id)
                     intents.append(PipetteMixIntent(step.step_id, ref, (TransferAliquot(ref, op.request.volume_uL),),
                                                    step.span, op.request.requirements))
@@ -262,17 +273,17 @@ class StandaloneDriver:
 
     def execute_operation(self, step, operation):
         addresses = {b.reference.container_id: b.address for b in operation.bindings}
-        payload = {'operation_kind': operation.kind, 'step_id': step.step_id, 'mode': 'simulation'}
+        payload = {'operation_kind': operation.kind.value, 'step_id': step.step_id, 'mode': 'simulation'}
         if operation.environment is not None:
             payload['environment'] = self.environment.execute(step.step_id, operation.environment,
                 {addresses[t].labware for t in operation.targets}, self.positions, operation.targets,
-                transfer=operation.kind in {'mix', 'transfer'})
-        if operation.kind == 'processing':
+                transfer=operation.kind in (OperationKind.MIX, OperationKind.TRANSFER))
+        if operation.kind is OperationKind.PROCESSING:
             ok, receipts = self.session.processing_pool.execute(operation.request, operation.bindings, self.processing_plans[step.step_id])
             self.positions = self.session.motion.positions() if self.session.motion else self.positions
             return OpentronsFeedback.outcome('completed' if ok else 'unknown', 'DRV_OT_PROCESSING_FAILED',
                 {**payload, 'round_receipts': receipts, 'error_severity': 'fatal'})
-        if operation.kind == 'transfer':
+        if operation.kind is OperationKind.TRANSFER:
             if operation.producer_step_id:
                 prepared = self.session.prepare_centrifuge_supernatant(operation.request, operation.bindings, operation.producer_step_id)
             else:
@@ -280,20 +291,20 @@ class StandaloneDriver:
             feedback = self.session.execute_transfer(prepared)
             return OpentronsFeedback.outcome(feedback.outcome, 'DRV_OT_TRANSFER_FAILED',
                                 {**payload, **feedback.payload, 'error_severity': 'fatal'})
-        if operation.kind == 'mix':
+        if operation.kind is OperationKind.MIX:
             self.session.bind_references(operation.bindings)
             receipt = self.mixer.execute(self.mixer.prepare(operation.request))
             return OpentronsFeedback.receipt(receipt, {**payload,
                 'operation_kind': 'pipette_mix', 'mixed_volume_uL': operation.request.volume_uL,
                 'material_net_transfer_uL': 0, 'error_severity': 'fatal'})
-        if operation.kind == 'centrifuge':
+        if operation.kind is OperationKind.CENTRIFUGE:
             prepared = self.session.prepare_centrifuge(operation.request, operation.bindings)
             feedback = self.session.execute_centrifuge(prepared)
             return OpentronsFeedback.outcome(feedback.outcome, 'DRV_OT_CENTRIFUGE_FAILED',
                                 {**payload, **feedback.payload, 'error_severity': 'fatal'})
-        if operation.kind == 'no_action':
+        if operation.kind is OperationKind.NO_ACTION:
             payload['evidence_scope'] = 'no_liquid_movement'
-        if operation.kind == 'setup':
+        if operation.kind is OperationKind.SETUP:
             payload['evidence_scope'] = 'declared_preloaded_materials'
         return DriverResult.from_status(ExecutionStatus.COMPLETED, 'DRV_OT_SIMULATED', payload)
 
@@ -305,7 +316,7 @@ class StandaloneDriver:
         _, operation, positions, tips = prepared
         if self.preflight:
             self.positions, self.tips_required = positions, self.tips_required + tips
-            return DriverResult.from_status(ExecutionStatus.PROJECTED, 'DRV_OT_PREFLIGHT', {'operation_kind': operation.kind, 'mode': 'preflight'})
+            return DriverResult.from_status(ExecutionStatus.PROJECTED, 'DRV_OT_PREFLIGHT', {'operation_kind': operation.kind.value, 'mode': 'preflight'})
         try:
             route_failure = self.execute_routes(step.step_id)
             if route_failure is not None:
@@ -316,9 +327,9 @@ class StandaloneDriver:
         except Exception as error:
             result = OpentronsFeedback.outcome('unknown', getattr(error, 'code', 'DRV_OT_EXECUTION_UNKNOWN'),
                 {'message': str(error), 'exception_type': type(error).__name__, 'step_id': step.step_id,
-                 'operation_kind': operation.kind, 'error_severity': 'fatal', 'retry_safe': False,
+                 'operation_kind': operation.kind.value, 'error_severity': 'fatal', 'retry_safe': False,
                  'faults': [OpentronsFaultMappingInteractor(schema_version=2).completion_fault(
-                     error, step.step_id, operation.kind, {})]})
+                     error, step.step_id, operation.kind.value, {})]})
         if not result.ok:
             self.session.backend.poisoned = True
         self.receipts.append(deepcopy(result.payload))

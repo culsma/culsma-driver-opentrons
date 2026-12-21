@@ -1,5 +1,6 @@
 """Translate Opentrons evidence at the language boundary."""
 from culsma.driver.interface import DriverError, DriverResult, ExecutionStatus
+from .models import ReceiptPhase, TransferOutcome
 
 
 class OpentronsFeedback:
@@ -14,10 +15,10 @@ class OpentronsFeedback:
 
     @classmethod
     def outcome(cls, outcome, failure_code, payload) -> DriverResult:
-        evidence = {**payload, "outcome": outcome}
-        if outcome == "completed":
+        evidence = {**payload, "outcome": outcome.value if isinstance(outcome, TransferOutcome) else outcome}
+        if outcome == TransferOutcome.COMPLETED:
             return DriverResult.from_status(ExecutionStatus.COMPLETED, "DRV_OT_SIMULATED", evidence)
-        if outcome == "rejected":
+        if outcome == TransferOutcome.REJECTED:
             return cls.rejected(failure_code, evidence, phase="execute")
         # A partial or unrecognized response cannot establish which effects occurred.
         return DriverResult.from_status(
@@ -28,5 +29,6 @@ class OpentronsFeedback:
     @classmethod
     def receipt(cls, receipt, detail) -> DriverResult:
         payload = {**receipt.to_payload(), **detail}
-        outcome = "completed" if receipt.ok else "rejected" if receipt.phase == "rejected" else "unknown"
+        outcome = (TransferOutcome.COMPLETED if receipt.ok else
+                   TransferOutcome.REJECTED if receipt.phase == ReceiptPhase.REJECTED else TransferOutcome.UNKNOWN)
         return cls.outcome(outcome, receipt.code, payload)
